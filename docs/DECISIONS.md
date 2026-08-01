@@ -172,6 +172,68 @@ containing:
 A no-op access request must not create an event. The state change and its
 event must commit atomically.
 
+## Seller onboarding subscription defaults
+
+Platform admins control how newly created sellers begin subscription
+access through one authoritative onboarding-defaults record.
+
+The setting applies only to sellers created through the platform-admin
+seller-onboarding workflow after the setting is saved. It must never
+recalculate or rewrite an existing seller's trial, subscription,
+expiry date, payment history, account status, or publication status.
+
+### Free trials enabled
+
+When free trials are enabled:
+
+- The admin still chooses the seller's intended subscription plan.
+- The new store starts with `subscription_status = trial`.
+- `trial_ends_at` is calculated from the exact seller-creation time
+  using the configured duration.
+- `subscription_ends_at` remains null.
+- `monthly_fee` is snapshotted as GHS 0 for the trial period.
+- The seller account remains invited and the store remains draft.
+
+The configured trial duration is constrained to 1 through 365 days.
+
+### Free trials disabled
+
+When free trials are disabled:
+
+- Only an active, non-quote-only plan with a price above GHS 0 may be
+  used for immediate access.
+- The new store starts with `subscription_status = active`.
+- `subscription_ends_at` is calculated as 30 days from the exact
+  seller-creation time.
+- `trial_ends_at` remains null.
+- The selected plan price is snapshotted into `monthly_fee`.
+- No payment transaction or `last_payment_at` value is fabricated.
+- The seller account remains invited and the store remains draft.
+
+The subscription countdown begins when the platform admin creates the
+seller, not when the seller accepts the invitation.
+
+### Safety and audit requirements
+
+The backend setting is authoritative. Seller-create requests cannot
+override the free-trial mode or duration.
+
+The singleton settings row and selected plan are locked while a seller
+is created so the resulting store receives one consistent subscription
+snapshot. Missing settings fail closed.
+
+Settings updates require the caller's `expected_updated_at` value and
+reject stale updates with HTTP `409`. Every successful change creates
+one append-only audit event containing the actor, previous values, new
+values, and timestamp.
+
+Turning free trials off requires at least one active priced plan.
+Quote-only or zero-price plans cannot silently receive immediate paid
+access.
+
+Account activation, onboarding completion, store publication,
+operational access, and subscription access remain separate concerns.
+
 ## Managed image uploads
 
 StorePlug image uploads use authenticated multipart requests. Base64 image

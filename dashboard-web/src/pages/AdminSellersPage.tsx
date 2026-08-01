@@ -19,6 +19,10 @@ import type {
   SellerAccountStatus,
 } from "../types/admin-seller";
 
+import type {
+  AdminSellerOnboardingSettings,
+} from "../types/seller-onboarding-settings";
+
 
 type SellerFilter =
   | "all"
@@ -65,8 +69,10 @@ type AdminSellersPageProps = {
   ) => void | Promise<void>;
 
   subscriptionPlans: AdminSubscriptionPlanItem[];
-
-
+  sellerOnboardingSettings:
+    AdminSellerOnboardingSettings | null;
+  loadingSellerOnboardingSettings: boolean;
+  sellerOnboardingSettingsError: string;
 };
 
 
@@ -117,7 +123,7 @@ const sellerDraftStorageKey =
 
 
 const createdSellerStorageKey =
-  "storeplug.admin-seller-created-summary.v1";
+  "storeplug.admin-seller-created-summary.v2";
 
 
 const createdSellerStorageTtlMs =
@@ -164,16 +170,56 @@ function isStoredCreatedSeller(
       "draft" &&
     typeof candidate.plan_name ===
       "string" &&
-    candidate.subscription_status ===
-      "trial" &&
+    (
+      candidate.subscription_status ===
+        "trial" ||
+      candidate.subscription_status ===
+        "active"
+    ) &&
     (
       typeof candidate.monthly_fee ===
         "string" ||
       typeof candidate.monthly_fee ===
         "number"
     ) &&
-    typeof candidate.trial_ends_at ===
+    typeof candidate.access_starts_at ===
       "string" &&
+    typeof candidate.access_period_days ===
+      "number" &&
+    Number.isInteger(
+      candidate.access_period_days,
+    ) &&
+    candidate.access_period_days > 0 &&
+    (
+      candidate.trial_ends_at === null ||
+      typeof candidate.trial_ends_at ===
+        "string"
+    ) &&
+    (
+      candidate.subscription_ends_at ===
+        null ||
+      typeof candidate
+        .subscription_ends_at ===
+        "string"
+    ) &&
+    (
+      (
+        candidate.subscription_status ===
+          "trial" &&
+        typeof candidate.trial_ends_at ===
+          "string" &&
+        candidate.subscription_ends_at ===
+          null
+      ) ||
+      (
+        candidate.subscription_status ===
+          "active" &&
+        candidate.trial_ends_at === null &&
+        typeof candidate
+          .subscription_ends_at ===
+          "string"
+      )
+    ) &&
     typeof candidate
       .invitation_expires_at ===
       "string" &&
@@ -243,8 +289,14 @@ function readStoredCreatedSeller(
       subscription_status:
         parsed.subscription_status,
       monthly_fee: parsed.monthly_fee,
+      access_starts_at:
+        parsed.access_starts_at,
+      access_period_days:
+        parsed.access_period_days,
       trial_ends_at:
         parsed.trial_ends_at,
+      subscription_ends_at:
+        parsed.subscription_ends_at,
       invitation_expires_at:
         parsed.invitation_expires_at,
 
@@ -284,8 +336,14 @@ function writeStoredCreatedSeller(
       subscription_status:
         seller.subscription_status,
       monthly_fee: seller.monthly_fee,
+      access_starts_at:
+        seller.access_starts_at,
+      access_period_days:
+        seller.access_period_days,
       trial_ends_at:
         seller.trial_ends_at,
+      subscription_ends_at:
+        seller.subscription_ends_at,
       invitation_expires_at:
         seller.invitation_expires_at,
       stored_at: Date.now(),
@@ -488,6 +546,19 @@ function formatDate(
 }
 
 
+function formatMoney(
+  value: string | number,
+): string {
+  const amount = Number(value);
+
+  if (!Number.isFinite(amount)) {
+    return "Pricing unavailable";
+  }
+
+  return `GHS ${amount.toFixed(2)}`;
+}
+
+
 function makeSlug(
   value: string,
 ): string {
@@ -580,6 +651,9 @@ export function AdminSellersPage({
   apiFetch,
   onSellerCreated,
   subscriptionPlans,
+  sellerOnboardingSettings,
+  loadingSellerOnboardingSettings,
+  sellerOnboardingSettingsError,
 }: AdminSellersPageProps) {
   const [initialStoredState] =
     useState(() => ({
@@ -705,34 +779,73 @@ export function AdminSellersPage({
     };
 
     const plans = subscriptionPlans
-      .filter((plan) => plan.is_active)
+      .filter((plan) => {
+        if (!plan.is_active) {
+          return false;
+        }
+
+        if (
+          sellerOnboardingSettings &&
+          !sellerOnboardingSettings
+            .free_trial_enabled
+        ) {
+          return (
+            !plan.is_quote_only &&
+            Number(plan.monthly_fee) > 0
+          );
+        }
+
+        return true;
+      })
       .sort(
         (left, right) =>
           (planOrder[left.name] ?? 99) -
           (planOrder[right.name] ?? 99),
       );
 
-    if (plans.length > 0) {
-      return plans;
+    return plans;
+  }, [
+    sellerOnboardingSettings,
+    subscriptionPlans,
+  ]);
+
+  const selectedPlan = useMemo(
+    () =>
+      activePlans.find(
+        (plan) =>
+          plan.name === createForm.planName,
+      ) ?? null,
+    [
+      activePlans,
+      createForm.planName,
+    ],
+  );
+
+  useEffect(() => {
+    if (
+      activePlans.length === 0 ||
+      selectedPlan
+    ) {
+      return;
     }
 
-    return [
-      {
-        id: "starter",
-        name: "starter",
-        display_name: "Starter",
-        monthly_fee: 30,
-        is_quote_only: false,
-        product_limit: 10,
-        can_upload_images: true,
-        can_use_custom_domain: false,
-        can_receive_online_payments: true,
-        is_active: true,
-        created_at: "",
-        updated_at: "",
+    const timeoutId = window.setTimeout(
+      () => {
+        setCreateForm((current) => ({
+          ...current,
+          planName: activePlans[0].name,
+        }));
       },
-    ];
-  }, [subscriptionPlans]);
+      0,
+    );
+
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
+  }, [
+    activePlans,
+    selectedPlan,
+  ]);
 
   function updateCreateField(
     field: keyof SellerCreateForm,
@@ -804,6 +917,25 @@ export function AdminSellersPage({
     event.preventDefault();
 
     if (creatingSeller) {
+      return;
+    }
+
+    if (!sellerOnboardingSettings) {
+      setCreateError(
+        sellerOnboardingSettingsError ||
+        (
+          "Subscription defaults are not "
+          + "available. Refresh the page "
+          + "before creating this seller."
+        ),
+      );
+      return;
+    }
+
+    if (!selectedPlan) {
+      setCreateError(
+        "Choose an available subscription plan.",
+      );
       return;
     }
 
@@ -886,7 +1018,7 @@ export function AdminSellersPage({
               store_name: storeName,
               store_slug: storeSlug,
               plan_name:
-                createForm.planName,
+                selectedPlan.name,
             }),
           },
         )
@@ -1052,7 +1184,21 @@ export function AdminSellersPage({
                 )}
               </strong>
               <small>
-                14-day trial
+                {createdSeller
+                  .subscription_status ===
+                "trial"
+                  ? (
+                    `${createdSeller
+                      .access_period_days}-day `
+                    + "free trial"
+                  )
+                  : (
+                    `${formatMoney(
+                      createdSeller.monthly_fee,
+                    )} · ${createdSeller
+                      .access_period_days}-day `
+                    + "paid access"
+                  )}
               </small>
             </div>
 
@@ -1397,34 +1543,123 @@ export function AdminSellersPage({
                       event.target.value,
                     )
                   }
+                  disabled={
+                    activePlans.length === 0
+                  }
                 >
-                  {activePlans.map((plan) => (
-                    <option
-                      key={plan.id}
-                      value={plan.name}
-                    >
-                      {plan.display_name}
-                      {plan.is_quote_only
-                        ? " - Quote only"
-                        : ` - GHS ${Number(
-                            plan.monthly_fee,
-                          ).toFixed(2)}`}
+                  {activePlans.length === 0 ? (
+                    <option value="">
+                      No active plans available
                     </option>
-                  ))}
+                  ) : (
+                    activePlans.map((plan) => (
+                      <option
+                        key={plan.id}
+                        value={plan.name}
+                      >
+                        {plan.display_name}
+                        {plan.is_quote_only
+                          ? " - Quote only"
+                          : ` - ${formatMoney(
+                              plan.monthly_fee,
+                            )}`}
+                      </option>
+                    ))
+                  )}
                 </select>
               </label>
             </div>
 
-            <div className="seller-onboarding-note">
-              <strong>
-                Onboarding defaults
-              </strong>
+            <div
+              className={[
+                "seller-onboarding-note",
+                sellerOnboardingSettings
+                  ? (
+                    sellerOnboardingSettings
+                      .free_trial_enabled
+                      ? "is-trial"
+                      : "is-paid"
+                  )
+                  : "is-loading",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            >
+              <div className="seller-onboarding-note-copy">
+                <strong>
+                  Subscription start
+                </strong>
 
-              <div className="seller-onboarding-defaults">
-                <span>14-day trial</span>
-                <span>GHS 0 during trial</span>
-                <span>Draft storefront</span>
+                <p>
+                  {loadingSellerOnboardingSettings
+                    ? (
+                      "Loading the current "
+                      + "platform defaults..."
+                    )
+                    : sellerOnboardingSettingsError
+                      ? (
+                        sellerOnboardingSettingsError
+                      )
+                      : !sellerOnboardingSettings
+                        ? (
+                          "Onboarding defaults are "
+                          + "not available yet."
+                        )
+                        : sellerOnboardingSettings
+                          .free_trial_enabled
+                        ? (
+                          "This seller receives "
+                          + "the current free-trial "
+                          + "offer when created."
+                        )
+                        : (
+                          "Paid access begins "
+                          + "immediately when this "
+                          + "seller is created."
+                        )}
+                </p>
               </div>
+
+              {sellerOnboardingSettings && (
+                <div className="seller-onboarding-defaults">
+                  {sellerOnboardingSettings
+                    .free_trial_enabled ? (
+                    <>
+                      <span>
+                        {sellerOnboardingSettings
+                          .trial_days}-day free trial
+                      </span>
+                      <span>
+                        GHS 0 during trial
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span>
+                        {selectedPlan
+                          ? (
+                            selectedPlan
+                              .is_quote_only
+                              ? "Custom pricing"
+                              : formatMoney(
+                                  selectedPlan
+                                    .monthly_fee,
+                                )
+                          )
+                          : "Select a plan"}
+                      </span>
+                      <span>
+                        {sellerOnboardingSettings
+                          .paid_subscription_days}
+                        -day paid access
+                      </span>
+                    </>
+                  )}
+
+                  <span>Starts on creation</span>
+                  <span>Draft storefront</span>
+                </div>
+              )}
             </div>
           </section>
 
@@ -1447,11 +1682,24 @@ export function AdminSellersPage({
             <button
               type="submit"
               className="seller-primary-button"
-              disabled={creatingSeller}
+              disabled={
+                creatingSeller ||
+                loadingSellerOnboardingSettings ||
+                !sellerOnboardingSettings ||
+                !selectedPlan
+              }
             >
               {creatingSeller
                 ? "Creating seller..."
-                : "Create seller and invitation"}
+                : sellerOnboardingSettings
+                  ?.free_trial_enabled
+                  ? (
+                    "Create seller and start trial"
+                  )
+                  : (
+                    "Create seller and start "
+                    + "paid access"
+                  )}
             </button>
           </div>
         </form>

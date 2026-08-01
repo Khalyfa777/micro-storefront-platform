@@ -1,5 +1,4 @@
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from datetime import datetime, timezone
 from typing import Annotated
 from uuid import UUID
 
@@ -15,11 +14,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_platform_admin
-from app.core.config import settings
 from app.db.session import get_db
 from app.models import (
     Product,
     SellerInvitation,
+    SellerOnboardingSettings,
     Store,
     SubscriptionPlan,
     User,
@@ -38,6 +37,11 @@ from app.schemas.seller import (
 )
 from app.services.store_publication import (
     get_admin_publish_blockers,
+)
+from app.services.subscription import (
+    PAID_SUBSCRIPTION_DAYS,
+    SELLER_ONBOARDING_SETTINGS_ID,
+    build_seller_onboarding_subscription_terms,
 )
 from app.services.seller_listing import (
     decode_seller_cursor,
@@ -158,16 +162,45 @@ async def create_admin_seller(
 ) -> AdminSellerCreateResponse:
     normalized_email = str(payload.email).strip().lower()
 
+    onboarding_settings_result = await db.execute(
+        select(SellerOnboardingSettings)
+        .where(
+            SellerOnboardingSettings.id
+            == SELLER_ONBOARDING_SETTINGS_ID
+        )
+        .with_for_update()
+    )
+    onboarding_settings = (
+        onboarding_settings_result.scalar_one_or_none()
+    )
+
+    if onboarding_settings is None:
+        await db.rollback()
+
+        raise HTTPException(
+            status_code=(
+                status.HTTP_503_SERVICE_UNAVAILABLE
+            ),
+            detail=(
+                "Seller onboarding defaults are "
+                "temporarily unavailable."
+            ),
+        )
+
     plan_result = await db.execute(
-        select(SubscriptionPlan).where(
+        select(SubscriptionPlan)
+        .where(
             SubscriptionPlan.name == payload.plan_name,
             SubscriptionPlan.is_active.is_(True),
         )
+        .with_for_update()
     )
 
     plan = plan_result.scalar_one_or_none()
 
     if plan is None:
+        await db.rollback()
+
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Selected subscription plan is unavailable.",
@@ -180,6 +213,8 @@ async def create_admin_seller(
     )
 
     if existing_user_result.scalar_one_or_none():
+        await db.rollback()
+
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="A seller with this email already exists.",
@@ -192,15 +227,29 @@ async def create_admin_seller(
     )
 
     if existing_store_result.scalar_one_or_none():
+        await db.rollback()
+
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Store slug is already taken.",
         )
 
     now = datetime.now(timezone.utc)
-    trial_ends_at = now + timedelta(
-        days=settings.TRIAL_DAYS
-    )
+    try:
+        subscription_terms = (
+            build_seller_onboarding_subscription_terms(
+                onboarding_settings=onboarding_settings,
+                plan=plan,
+                now=now,
+            )
+        )
+    except ValueError as exc:
+        await db.rollback()
+
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
 
     raw_invitation_token = generate_invitation_token()
     invitation_expires_at = get_invitation_expiry(now)
@@ -229,11 +278,21 @@ async def create_admin_seller(
             is_suspended=False,
             publication_status="draft",
             plan_name=plan.name,
-            subscription_status="trial",
-            trial_ends_at=trial_ends_at,
-            subscription_ends_at=None,
+            subscription_status=(
+                subscription_terms
+                .subscription_status
+            ),
+            trial_ends_at=(
+                subscription_terms.trial_ends_at
+            ),
+            subscription_ends_at=(
+                subscription_terms
+                .subscription_ends_at
+            ),
             last_payment_at=None,
-            monthly_fee=Decimal("0.00"),
+            monthly_fee=(
+                subscription_terms.monthly_fee
+            ),
         )
 
         db.add(store)
@@ -266,9 +325,30 @@ async def create_admin_seller(
             account_status="invited",
             publication_status="draft",
             plan_name=store.plan_name,
-            subscription_status="trial",
-            monthly_fee=Decimal("0.00"),
-            trial_ends_at=trial_ends_at,
+            subscription_status=(
+                subscription_terms
+                .subscription_status
+            ),
+            monthly_fee=(
+                subscription_terms.monthly_fee
+            ),
+            access_starts_at=now,
+            access_period_days=(
+                onboarding_settings.trial_days
+                if (
+                    subscription_terms
+                    .subscription_status
+                    == "trial"
+                )
+                else PAID_SUBSCRIPTION_DAYS
+            ),
+            trial_ends_at=(
+                subscription_terms.trial_ends_at
+            ),
+            subscription_ends_at=(
+                subscription_terms
+                .subscription_ends_at
+            ),
             invitation_expires_at=invitation_expires_at,
             invitation_url=build_invitation_url(
                 raw_invitation_token

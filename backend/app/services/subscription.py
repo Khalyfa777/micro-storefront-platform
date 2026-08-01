@@ -1,10 +1,39 @@
 import hashlib
 import json
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
-from app.models import Store
+from app.models import (
+    SellerOnboardingSettings,
+    Store,
+    SubscriptionPlan,
+)
+
+
+SELLER_ONBOARDING_SETTINGS_ID = 1
+PAID_SUBSCRIPTION_DAYS = 30
+
+
+def plan_can_start_paid_access(
+    plan: SubscriptionPlan,
+) -> bool:
+    """Return whether a plan can begin immediate paid access."""
+
+    return (
+        plan.is_active is True
+        and plan.is_quote_only is False
+        and Decimal(plan.monthly_fee) > Decimal("0.00")
+    )
+
+
+@dataclass(frozen=True)
+class SellerOnboardingSubscriptionTerms:
+    subscription_status: str
+    monthly_fee: Decimal
+    trial_ends_at: datetime | None
+    subscription_ends_at: datetime | None
 
 
 def _to_aware(value):
@@ -15,6 +44,71 @@ def _to_aware(value):
         return value.replace(tzinfo=timezone.utc)
 
     return value
+
+
+def build_seller_onboarding_subscription_terms(
+    *,
+    onboarding_settings: SellerOnboardingSettings,
+    plan: SubscriptionPlan,
+    now: datetime,
+) -> SellerOnboardingSubscriptionTerms:
+    """Resolve an immutable billing snapshot for one new seller.
+
+    The platform setting is read and locked by the onboarding endpoint.
+    Existing stores are never recalculated when the setting changes.
+    """
+
+    current_time = _to_aware(now)
+
+    if current_time is None:
+        raise ValueError(
+            "Seller onboarding time is required."
+        )
+
+    if (
+        onboarding_settings.id
+        != SELLER_ONBOARDING_SETTINGS_ID
+    ):
+        raise ValueError(
+            "Seller onboarding settings are inconsistent."
+        )
+
+    trial_days = int(
+        onboarding_settings.trial_days
+    )
+
+    if not 1 <= trial_days <= 365:
+        raise ValueError(
+            "Seller onboarding trial duration is invalid."
+        )
+
+    if onboarding_settings.free_trial_enabled:
+        return SellerOnboardingSubscriptionTerms(
+            subscription_status="trial",
+            monthly_fee=Decimal("0.00"),
+            trial_ends_at=(
+                current_time
+                + timedelta(days=trial_days)
+            ),
+            subscription_ends_at=None,
+        )
+
+    if not plan_can_start_paid_access(plan):
+        raise ValueError(
+            "Immediate paid access requires an active priced plan."
+        )
+
+    return SellerOnboardingSubscriptionTerms(
+        subscription_status="active",
+        monthly_fee=Decimal(plan.monthly_fee),
+        trial_ends_at=None,
+        subscription_ends_at=(
+            current_time
+            + timedelta(
+                days=PAID_SUBSCRIPTION_DAYS
+            )
+        ),
+    )
 
 
 def _normalize_optional_text(
