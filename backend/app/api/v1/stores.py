@@ -34,6 +34,9 @@ from app.services.image_upload_rate_limit import (
     enforce_image_upload_rate_limit,
 )
 from app.services.plan_features import ensure_plan_allows_image_uploads
+from app.services.payment_capabilities import (
+    get_effective_online_payment_flag,
+)
 from app.services.subscription import (
     build_subscription_request_fingerprint,
     get_subscription_extension_base,
@@ -1140,7 +1143,14 @@ async def get_store_subscription_usage(
         monthly_fee = store.monthly_fee
         is_quote_only = plan_name == "custom"
         plan_is_active = True
-        feature_set = fallback_features.get(plan_name, fallback_features["starter"])
+        feature_set = fallback_features.get(
+            plan_name,
+            {
+                "can_upload_images": False,
+                "can_use_custom_domain": False,
+                "can_receive_online_payments": False,
+            },
+        )
         can_upload_images = feature_set["can_upload_images"]
         can_use_custom_domain = feature_set["can_use_custom_domain"]
         can_receive_online_payments = feature_set["can_receive_online_payments"]
@@ -1159,9 +1169,11 @@ async def get_store_subscription_usage(
         is_unlimited=is_unlimited,
         can_upload_images=can_upload_images,
         can_use_custom_domain=can_use_custom_domain,
-        can_receive_online_payments=(
-            settings.PAYMENTS_ENABLED
-            and can_receive_online_payments
+        can_receive_online_payments=get_effective_online_payment_flag(
+            store,
+            plan_allows_online_payments=(
+                can_receive_online_payments
+            ),
         ),
         plan_is_active=plan_is_active,
     )

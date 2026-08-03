@@ -7,11 +7,13 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -60,6 +62,30 @@ class Order(Base):
                 "idempotency_key IS NOT NULL"
             ),
         ),
+        CheckConstraint(
+            "payment_status IN ("
+            "'pending', 'paid', 'failed', "
+            "'partially_refunded', 'refunded'"
+            ")",
+            name="ck_orders_payment_status_valid",
+        ),
+        CheckConstraint(
+            "fulfillment_status IN ("
+            "'not_started', 'awaiting_fulfillment', "
+            "'awaiting_customer_information', "
+            "'awaiting_customer_action', 'awaiting_invitation', "
+            "'awaiting_account_setup', 'awaiting_number_assignment', "
+            "'awaiting_sign_in_code', 'awaiting_verification_code', "
+            "'processing', 'automatically_fulfilled', 'delivered', "
+            "'completed', 'failed', 'cancelled'"
+            ")",
+            name="ck_orders_fulfillment_status_valid",
+        ),
+        UniqueConstraint(
+            "id",
+            "store_id",
+            name="uq_orders_id_store_id",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -99,6 +125,22 @@ class Order(Base):
         nullable=False,
     )
     status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    payment_status: Mapped[str] = mapped_column(
+        String(30),
+        default="pending",
+        server_default=text("'pending'"),
+        nullable=False,
+    )
+    fulfillment_status: Mapped[str] = mapped_column(
+        String(40),
+        default="not_started",
+        server_default=text("'not_started'"),
+        nullable=False,
+    )
+    paid_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
     payment_method: Mapped[str | None] = mapped_column(String(30), nullable=True)
     inventory_deducted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_oversold: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -122,9 +164,67 @@ class Order(Base):
 class OrderItem(Base):
     __tablename__ = "order_items"
 
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["order_id", "store_id"],
+            ["orders.id", "orders.store_id"],
+            name="fk_order_items_order_store",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["product_id", "store_id"],
+            ["products.id", "products.store_id"],
+            name="fk_order_items_product_store",
+        ),
+        ForeignKeyConstraint(
+            ["variant_id", "product_id", "store_id"],
+            [
+                "product_variants.id",
+                "product_variants.product_id",
+                "product_variants.store_id",
+            ],
+            name="fk_order_items_variant_product_store",
+        ),
+        UniqueConstraint(
+            "id",
+            "store_id",
+            name="uq_order_items_id_store_id",
+        ),
+        UniqueConstraint(
+            "id",
+            "order_id",
+            "store_id",
+            name="uq_order_items_id_order_store",
+        ),
+        UniqueConstraint(
+            "id",
+            "variant_id",
+            "store_id",
+            name="uq_order_items_id_variant_store",
+        ),
+    )
+
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    order_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("orders.id"), nullable=False, index=True)
-    product_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("products.id"), nullable=False)
+    store_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("stores.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    order_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        nullable=False,
+        index=True,
+    )
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        nullable=False,
+    )
+    variant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        nullable=True,
+        index=True,
+    )
 
     product_name: Mapped[str] = mapped_column(String(255), nullable=False)
     product_type: Mapped[str] = mapped_column(
@@ -140,6 +240,18 @@ class OrderItem(Base):
     configuration_snapshot: Mapped[list] = mapped_column(
         JSONB,
         default=list,
+        nullable=False,
+    )
+    variant_snapshot: Mapped[dict] = mapped_column(
+        JSONB,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
+        nullable=False,
+    )
+    required_customer_data: Mapped[dict] = mapped_column(
+        JSONB,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
         nullable=False,
     )
     unit_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)

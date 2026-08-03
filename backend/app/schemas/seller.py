@@ -114,9 +114,18 @@ class AdminSellerCreateResponse(BaseModel):
     publication_status: Literal["draft"]
 
     plan_name: str
-    subscription_status: Literal["trial"]
+    subscription_status: Literal[
+        "trial",
+        "active",
+    ]
     monthly_fee: Decimal
-    trial_ends_at: datetime
+    access_starts_at: datetime
+    access_period_days: int = Field(
+        ge=1,
+        le=365,
+    )
+    trial_ends_at: datetime | None = None
+    subscription_ends_at: datetime | None = None
 
     invitation_expires_at: datetime
     invitation_url: str

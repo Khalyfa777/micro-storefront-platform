@@ -86,9 +86,14 @@ export type AdminSellerCreateResponse = {
   account_status: "invited";
   publication_status: "draft";
   plan_name: string;
-  subscription_status: "trial";
+  subscription_status:
+    | "trial"
+    | "active";
   monthly_fee: string | number;
-  trial_ends_at: string;
+  access_starts_at: string;
+  access_period_days: number;
+  trial_ends_at: string | null;
+  subscription_ends_at: string | null;
   invitation_expires_at: string;
   invitation_url: string;
 };

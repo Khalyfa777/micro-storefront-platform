@@ -54,6 +54,9 @@ type ProductOrderField = {
   help_text: string;
   is_required: boolean;
   is_sensitive: boolean;
+  collection_phase: "checkout" | "fulfillment";
+  customer_visible: boolean;
+  seller_visible: boolean;
   include_in_whatsapp: boolean;
   is_active: boolean;
   sort_order: number;
@@ -228,7 +231,12 @@ const FIELD_TYPES: Array<{
 
 type QuickFieldDefinition = {
   label: string;
-  field: Omit<ProductOrderField, "sort_order">;
+  field: Omit<
+    ProductOrderField,
+    "sort_order" | "collection_phase" | "customer_visible" | "seller_visible"
+  > & Partial<
+    Pick<ProductOrderField, "collection_phase" | "customer_visible" | "seller_visible">
+  >;
   recommendedProductTypes?: ProductType[];
   recommendedNameKeywords?: string[];
 };
@@ -974,6 +982,9 @@ function ProductsPageSession({
             help_text: "",
             is_required: false,
             is_sensitive: false,
+            collection_phase: "checkout",
+            customer_visible: true,
+            seller_visible: true,
             include_in_whatsapp: true,
             is_active: true,
             sort_order: nextIndex,
@@ -1023,6 +1034,13 @@ function ProductsPageSession({
           {
             ...field,
             key: nextKey,
+            collection_phase: field.collection_phase || "checkout",
+            customer_visible: field.customer_visible ?? true,
+            seller_visible: field.seller_visible ?? true,
+            include_in_whatsapp:
+              field.collection_phase === "fulfillment" || field.is_sensitive
+                ? false
+                : field.include_in_whatsapp,
             sort_order: previous.order_fields.length,
             validation_rules: {
               ...field.validation_rules,
@@ -2615,6 +2633,34 @@ function ProductsPageSession({
                                 </div>
                               )}
 
+                              <div className="question-fulfillment-settings">
+                                <label>
+                                  Collect this answer
+                                  <select
+                                    value={field.collection_phase}
+                                    onChange={(event) =>
+                                      updateOrderField(
+                                        fieldIndex,
+                                        (currentField) => ({
+                                          ...currentField,
+                                          collection_phase: event.target.value as "checkout" | "fulfillment",
+                                          include_in_whatsapp:
+                                            event.target.value === "fulfillment"
+                                              ? false
+                                              : currentField.is_sensitive
+                                                ? false
+                                                : currentField.include_in_whatsapp,
+                                        }),
+                                      )
+                                    }
+                                  >
+                                    <option value="checkout">At checkout</option>
+                                    <option value="fulfillment">After confirmed payment</option>
+                                  </select>
+                                  <small>Use after-payment collection for information such as invitation emails, account regions, or assisted verification details.</small>
+                                </label>
+                              </div>
+
                               <div className="question-policy-list">
                                 <label className="simple-check-row">
                                   <input
@@ -2641,8 +2687,9 @@ function ProductsPageSession({
                                       Required question
                                     </strong>
                                     <small>
-                                      Customers must answer
-                                      before ordering.
+                                      {field.collection_phase === "checkout"
+                                        ? "Customers must answer before ordering."
+                                        : "Customers must answer on the secure delivery page before fulfilment continues."}
                                     </small>
                                   </span>
                                 </label>
@@ -2662,11 +2709,9 @@ function ProductsPageSession({
                                             event.target
                                               .checked,
                                           include_in_whatsapp:
-                                            event.target
-                                              .checked
+                                            event.target.checked || currentField.collection_phase === "fulfillment"
                                               ? false
-                                              : currentField
-                                                  .include_in_whatsapp,
+                                              : currentField.include_in_whatsapp,
                                         }),
                                       )
                                     }
@@ -2690,7 +2735,7 @@ function ProductsPageSession({
                                     checked={
                                       field.include_in_whatsapp
                                     }
-                                    disabled={field.is_sensitive}
+                                    disabled={field.is_sensitive || field.collection_phase === "fulfillment"}
                                     onChange={(event) =>
                                       updateOrderField(
                                         fieldIndex,
@@ -2713,9 +2758,21 @@ function ProductsPageSession({
                                     <small>
                                       {field.is_sensitive
                                         ? "Sensitive answers stay in StorePlug and cannot be included in WhatsApp."
-                                        : "Turn this off to keep the answer in StorePlug only."}
+                                        : field.collection_phase === "fulfillment"
+                                          ? "After-payment answers stay in the secure fulfilment workspace."
+                                          : "Turn this off to keep the answer in StorePlug only."}
                                     </small>
                                   </span>
+                                </label>
+
+                                <label className="simple-check-row">
+                                  <input type="checkbox" checked={field.customer_visible} onChange={(event) => updateOrderField(fieldIndex, (currentField) => ({ ...currentField, customer_visible: event.target.checked || !currentField.seller_visible }))} />
+                                  <span><strong>Visible to customer</strong><small>Show this field on the secure delivery page.</small></span>
+                                </label>
+
+                                <label className="simple-check-row">
+                                  <input type="checkbox" checked={field.seller_visible} onChange={(event) => updateOrderField(fieldIndex, (currentField) => ({ ...currentField, seller_visible: event.target.checked || !currentField.customer_visible }))} />
+                                  <span><strong>Visible to seller</strong><small>Allow the store owner to review or reveal this field when fulfilment requires it.</small></span>
                                 </label>
                               </div>
 

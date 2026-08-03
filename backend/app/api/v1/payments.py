@@ -1,28 +1,45 @@
-import hashlib
-import hmac
-import os
-from datetime import datetime, timezone
+import json
+from decimal import Decimal
 from uuid import uuid4
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import EmailStr, TypeAdapter, ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
-from app.db.session import get_db
 from app.core.config import settings
-from app.models import Order, Product, Transaction, Store
-from app.schemas.payment import PaymentInitializeRequest, PaymentInitializeResponse
-from app.services.plan_features import ensure_plan_allows_online_payments
+from app.db.session import get_db
+from app.models import Order, Store, Transaction
+from app.schemas.payment import (
+    PaymentInitializeRequest,
+    PaymentInitializeResponse,
+    PaymentVerificationResponse,
+)
+from app.services.payment_capabilities import (
+    ensure_store_can_use_tg_paystack,
+)
+from app.services.payment_confirmation import (
+    PAYSTACK_PROVIDER,
+    PaymentConfirmationError,
+    PaymentConfirmationResult,
+    amount_to_minor_units,
+    confirm_payment,
+    require_authorized_payment_reference,
+)
+from app.services.paystack import (
+    PaystackServiceError,
+    get_paystack_secret_key as load_paystack_secret_key,
+    initialize_paystack_transaction,
+    is_safe_paystack_checkout_url,
+    validate_paystack_reference,
+    verify_paystack_signature,
+    verify_paystack_transaction,
+)
 
 
 router = APIRouter(prefix="/payments", tags=["payments"])
 
-PAYMENTS_UNAVAILABLE_DETAIL = (
-    "Online payments are temporarily unavailable."
-)
 PAYMENT_EMAIL_REQUIRED_DETAIL = (
     "Enter a valid email address to continue with online payment."
 )
@@ -66,102 +83,102 @@ def generate_reference() -> str:
     return f"MSF-{uuid4().hex[:16].upper()}"
 
 
+def _raise_paystack_error(error: PaystackServiceError) -> None:
+    raise HTTPException(
+        status_code=error.status_code,
+        detail=error.message,
+    ) from error
+
+
+def _raise_confirmation_error(
+    error: PaymentConfirmationError,
+) -> None:
+    raise HTTPException(
+        status_code=error.status_code,
+        detail=error.message,
+    ) from error
+
+
 def get_paystack_secret_key() -> str:
-    if (
-        not settings.PAYMENTS_ENABLED
-        or not settings.PAYSTACK_SECRET_KEY
+    try:
+        return load_paystack_secret_key()
+    except PaystackServiceError as error:
+        _raise_paystack_error(error)
+
+
+def _validate_reusable_transaction(
+    *,
+    transaction: Transaction,
+    order: Order,
+    email: str,
+) -> None:
+    try:
+        normalized_reference = validate_paystack_reference(
+            transaction.provider_reference
+        )
+    except PaystackServiceError as error:
+        raise HTTPException(
+            status_code=409,
+            detail=PAYMENT_LINK_UNSAFE_DETAIL,
+        ) from error
+
+    evidence = getattr(
+        transaction,
+        "raw_response",
+        None,
+    )
+
+    if not (
+        transaction.provider == PAYSTACK_PROVIDER
+        and transaction.order_id == order.id
+        and transaction.store_id == order.store_id
+        and Decimal(transaction.amount) == Decimal(order.total)
+        and str(transaction.currency).strip().upper()
+        == str(order.currency).strip().upper()
+        and isinstance(evidence, dict)
+        and evidence.get("provider") == PAYSTACK_PROVIDER
+        and evidence.get("operation") == "initialize"
+        and evidence.get("reference")
+        == normalized_reference
     ):
         raise HTTPException(
-            status_code=503,
-            detail=PAYMENTS_UNAVAILABLE_DETAIL,
+            status_code=409,
+            detail=PAYMENT_LINK_UNSAFE_DETAIL,
         )
 
-    return settings.PAYSTACK_SECRET_KEY
-
-
-async def mark_order_paid_and_deduct_inventory(
-    db: AsyncSession,
-    order: Order,
-    transaction: Transaction,
-    raw_response: dict,
-):
-    """
-    Payment-safe inventory deduction.
-
-    This function re-locks the order row before checking inventory_deducted.
-    That prevents Paystack webhook + redirect verification from deducting stock twice.
-    """
-    locked_order_result = await db.execute(
-        select(Order)
-        .options(selectinload(Order.items))
-        .where(Order.id == order.id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
+    transaction_email = normalize_payment_email(
+        transaction.payer_email
     )
 
-    locked_order = locked_order_result.scalar_one_or_none()
-
-    if not locked_order:
-        raise HTTPException(status_code=404, detail="Order not found")
-
-    locked_transaction_result = await db.execute(
-        select(Transaction)
-        .where(Transaction.id == transaction.id)
-        .with_for_update()
-        .execution_options(populate_existing=True)
-    )
-
-    locked_transaction = locked_transaction_result.scalar_one_or_none()
-
-    if not locked_transaction:
-        raise HTTPException(status_code=404, detail="Transaction not found")
-
-    locked_transaction.raw_response = raw_response
-    locked_transaction.status = "success"
-
-    if not locked_transaction.verified_at:
-        locked_transaction.verified_at = datetime.now(timezone.utc)
-
-    locked_order.status = "paid"
-    locked_order.payment_method = "paystack"
-
-    if not locked_order.inventory_deducted:
-        product_ids = [item.product_id for item in locked_order.items]
-
-        product_result = await db.execute(
-            select(Product)
-            .where(Product.id.in_(product_ids))
-            .with_for_update()
-            .execution_options(populate_existing=True)
+    if not transaction_email:
+        raise HTTPException(
+            status_code=409,
+            detail=PAYMENT_LINK_UNSAFE_DETAIL,
         )
 
-        products_by_id = {
-            product.id: product
-            for product in product_result.scalars().all()
-        }
+    if transaction_email != email:
+        raise HTTPException(
+            status_code=409,
+            detail=PAYMENT_LINK_EMAIL_MISMATCH_DETAIL,
+        )
 
-        for item in locked_order.items:
-            product = products_by_id.get(item.product_id)
+    if (
+        not transaction.authorization_url
+        or not transaction.access_code
+        or not is_safe_paystack_checkout_url(
+            transaction.authorization_url
+        )
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=PAYMENT_SETUP_IN_PROGRESS_DETAIL,
+        )
 
-            if not product or product.stock_quantity is None:
-                continue
 
-            if product.stock_quantity < item.quantity:
-                # Payment has already succeeded, so do not fail the payment confirmation.
-                # Flag the order so the merchant knows stock was oversold.
-                locked_order.is_oversold = True
-                product.stock_quantity = 0
-            else:
-                product.stock_quantity -= item.quantity
-
-        locked_order.inventory_deducted = True
-
-    await db.commit()
-    await db.refresh(locked_order)
-
-    return locked_order
-
-@router.post("/initialize", response_model=PaymentInitializeResponse)
+@router.post(
+    "/initialize",
+    response_model=PaymentInitializeResponse,
+)
 async def initialize_payment(
     payload: PaymentInitializeRequest,
     db: AsyncSession = Depends(get_db),
@@ -170,20 +187,15 @@ async def initialize_payment(
 
     result = await db.execute(
         select(Order)
-        .options(selectinload(Order.items))
         .where(Order.id == payload.order_id)
-            .with_for_update()
+        .with_for_update()
     )
-
     order = result.scalar_one_or_none()
 
-    if not order:
-        raise HTTPException(status_code=404, detail="Order not found")
-
-    if order.status not in ["pending"]:
+    if order is None:
         raise HTTPException(
-            status_code=400,
-            detail=f"Cannot initialize payment for order with status {order.status}",
+            status_code=404,
+            detail="Order not found",
         )
 
     store_result = await db.execute(
@@ -191,10 +203,26 @@ async def initialize_payment(
     )
     store = store_result.scalar_one_or_none()
 
-    if not store:
-        raise HTTPException(status_code=404, detail="Store not found")
+    if store is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Store not found",
+        )
 
-    await ensure_plan_allows_online_payments(db, store)
+    await ensure_store_can_use_tg_paystack(db, store)
+
+    if (
+        order.status != "pending"
+        or order.payment_status
+        not in {"pending", "failed"}
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Cannot initialize payment for an order "
+                "that is no longer awaiting payment."
+            ),
+        )
 
     payload_email = normalize_payment_email(
         payload.customer_email
@@ -224,182 +252,193 @@ async def initialize_payment(
     existing_result = await db.execute(
         select(Transaction).where(
             Transaction.order_id == order.id,
-            Transaction.status == "pending",
+            Transaction.provider == PAYSTACK_PROVIDER,
+            Transaction.status.in_({"pending", "success"}),
         )
     )
-    existing_transaction = existing_result.scalar_one_or_none()
+    existing_transaction = (
+        existing_result.scalar_one_or_none()
+    )
 
-    if existing_transaction:
-        if not existing_transaction.authorization_url:
+    if existing_transaction is not None:
+        if existing_transaction.status == "success":
             raise HTTPException(
                 status_code=409,
-                detail=PAYMENT_SETUP_IN_PROGRESS_DETAIL,
+                detail="This order has already been paid.",
             )
 
-        transaction_email = normalize_payment_email(
-            existing_transaction.payer_email
+        _validate_reusable_transaction(
+            transaction=existing_transaction,
+            order=order,
+            email=email,
         )
-
-        if not transaction_email:
-            raise HTTPException(
-                status_code=409,
-                detail=PAYMENT_LINK_UNSAFE_DETAIL,
-            )
-
-        if transaction_email != email:
-            raise HTTPException(
-                status_code=409,
-                detail=PAYMENT_LINK_EMAIL_MISMATCH_DETAIL,
-            )
 
         if order.customer_email != email:
             order.customer_email = email
             await db.commit()
 
         return PaymentInitializeResponse(
-            authorization_url=existing_transaction.authorization_url,
-            access_code=existing_transaction.access_code or "",
-            reference=existing_transaction.provider_reference,
+            authorization_url=(
+                existing_transaction.authorization_url
+                or ""
+            ),
+            access_code=(
+                existing_transaction.access_code
+                or ""
+            ),
+            reference=(
+                existing_transaction.provider_reference
+            ),
         )
 
     reference = generate_reference()
-    amount_kobo = int(order.total * 100)
+    amount_minor = amount_to_minor_units(
+        Decimal(order.total)
+    )
 
-    paystack_payload = {
-        "email": email,
-        "amount": amount_kobo,
-        "currency": order.currency,
-        "reference": reference,
-        "callback_url": f"{settings.FRONTEND_URL.rstrip('/')}/payment/processing",
-        "metadata": {
-            "order_id": str(order.id),
-            "store_id": str(order.store_id),
-            "order_number": order.order_number,
-        },
-    }
-
-    async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.post(
-            "https://api.paystack.co/transaction/initialize",
-            headers={
-                "Authorization": f"Bearer {paystack_secret_key}",
-                "Content-Type": "application/json",
-            },
-            json=paystack_payload,
+    try:
+        initialization = await initialize_paystack_transaction(
+            secret_key=paystack_secret_key,
+            email=email,
+            amount_minor=amount_minor,
+            currency=str(order.currency).strip().upper(),
+            reference=reference,
+            callback_url=(
+                f"{settings.FRONTEND_URL.rstrip('/')}"
+                "/payment/processing"
+            ),
+            order_id=order.id,
+            store_id=order.store_id,
+            order_number=order.order_number,
         )
-
-    data = response.json()
-
-    if response.status_code >= 400 or not data.get("status"):
-        raise HTTPException(
-            status_code=400,
-            detail=data.get("message", "Could not initialize payment"),
-        )
-
-    paystack_data = data["data"]
+    except PaystackServiceError as error:
+        _raise_paystack_error(error)
 
     transaction = Transaction(
         order_id=order.id,
         store_id=order.store_id,
-        provider_reference=reference,
+        provider=PAYSTACK_PROVIDER,
+        provider_reference=initialization.reference,
         payer_email=email,
         amount=order.total,
-        currency=order.currency,
+        currency=str(order.currency).strip().upper(),
         status="pending",
-        authorization_url=paystack_data["authorization_url"],
-        access_code=paystack_data["access_code"],
-        raw_response=data,
+        authorization_url=initialization.authorization_url,
+        access_code=initialization.access_code,
+        raw_response=initialization.evidence,
     )
 
     order.customer_email = email
+    order.payment_status = "pending"
     db.add(transaction)
-    await db.commit()
+
+    try:
+        await db.commit()
+    except IntegrityError as error:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Payment setup is already in progress. "
+                "Please try again shortly."
+            ),
+        ) from error
 
     return PaymentInitializeResponse(
-        authorization_url=paystack_data["authorization_url"],
-        access_code=paystack_data["access_code"],
-        reference=reference,
+        authorization_url=initialization.authorization_url,
+        access_code=initialization.access_code,
+        reference=initialization.reference,
     )
 
 
-@router.get("/verify/{reference}")
-async def verify_payment(reference: str, db: AsyncSession = Depends(get_db)):
+async def _authorize_reference(
+    db: AsyncSession,
+    reference: str,
+) -> None:
+    try:
+        await require_authorized_payment_reference(
+            db,
+            provider=PAYSTACK_PROVIDER,
+            reference=reference,
+        )
+    except PaymentConfirmationError as error:
+        _raise_confirmation_error(error)
+
+
+async def _confirm_verified_payment(
+    db: AsyncSession,
+    *,
+    reference: str,
+    secret_key: str,
+    source: str,
+) -> PaymentConfirmationResult:
+    try:
+        confirmation = await verify_paystack_transaction(
+            secret_key=secret_key,
+            reference=reference,
+        )
+    except PaystackServiceError as error:
+        _raise_paystack_error(error)
+
+    try:
+        return await confirm_payment(
+            db,
+            confirmation=confirmation,
+            source=source,
+        )
+    except PaymentConfirmationError as error:
+        _raise_confirmation_error(error)
+
+
+def _verification_response(
+    result: PaymentConfirmationResult,
+) -> PaymentVerificationResponse:
+    return PaymentVerificationResponse(
+        status=result.status,
+        message=(
+            "Payment verified successfully"
+            if result.status == "success"
+            else "Payment was not successful"
+        ),
+        order_id=result.order_id,
+        order_number=result.order_number,
+        store_slug=result.store_slug,
+        payment_status=result.payment_status,
+        fulfillment_status=result.fulfillment_status,
+        order_status=result.order_status,
+        inventory_deducted=result.inventory_deducted,
+        amount=result.amount,
+        currency=result.currency,
+        already_confirmed=result.already_confirmed,
+    )
+
+
+@router.get(
+    "/verify/{reference}",
+    response_model=PaymentVerificationResponse,
+)
+async def verify_payment(
+    reference: str,
+    db: AsyncSession = Depends(get_db),
+):
     paystack_secret_key = get_paystack_secret_key()
 
-    tx_result = await db.execute(
-        select(Transaction).where(Transaction.provider_reference == reference)
+    try:
+        normalized_reference = validate_paystack_reference(
+            reference
+        )
+    except PaystackServiceError as error:
+        _raise_paystack_error(error)
+
+    await _authorize_reference(db, normalized_reference)
+    result = await _confirm_verified_payment(
+        db,
+        reference=normalized_reference,
+        secret_key=paystack_secret_key,
+        source="redirect_verify",
     )
-    transaction = tx_result.scalar_one_or_none()
 
-    if not transaction:
-        raise HTTPException(status_code=404, detail="Transaction not found")
-
-    order_result = await db.execute(
-        select(Order)
-        .options(selectinload(Order.items))
-        .where(Order.id == transaction.order_id)
-    )
-    order = order_result.scalar_one_or_none()
-
-    if not order:
-        raise HTTPException(status_code=404, detail="Order not found")
-
-    store_slug = await get_order_store_slug(db, order)
-
-    async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.get(
-            f"https://api.paystack.co/transaction/verify/{reference}",
-            headers={
-                "Authorization": f"Bearer {paystack_secret_key}",
-            },
-        )
-
-    data = response.json()
-
-    if response.status_code >= 400 or not data.get("status"):
-        raise HTTPException(
-            status_code=400,
-            detail=data.get("message", "Could not verify payment"),
-        )
-
-    paystack_data = data["data"]
-    paystack_status = paystack_data.get("status")
-    paid_amount_kobo = paystack_data.get("amount")
-    expected_amount_kobo = int(order.total * 100)
-
-    if paystack_status == "success" and paid_amount_kobo == expected_amount_kobo:
-        order = await mark_order_paid_and_deduct_inventory(
-            db=db,
-            order=order,
-            transaction=transaction,
-            raw_response=data,
-        )
-
-        return {
-            "status": "success",
-            "message": "Payment verified successfully",
-            "order_id": str(order.id),
-            "order_number": order.order_number,
-        "store_slug": store_slug,
-            "order_status": order.status,
-            "inventory_deducted": order.inventory_deducted,
-            "amount": str(order.total),
-            "currency": order.currency,
-        }
-
-    transaction.raw_response = data
-    transaction.status = paystack_status or "failed"
-    await db.commit()
-
-    return {
-        "status": transaction.status,
-        "message": "Payment was not successful",
-        "order_id": str(order.id),
-        "order_number": order.order_number,
-        "store_slug": store_slug,
-        "order_status": order.status,
-        "inventory_deducted": order.inventory_deducted,
-    }
+    return _verification_response(result)
 
 
 @router.post("/webhook")
@@ -408,84 +447,91 @@ async def paystack_webhook(
     db: AsyncSession = Depends(get_db),
 ):
     paystack_secret_key = get_paystack_secret_key()
-
     raw_body = await request.body()
-    paystack_signature = request.headers.get("x-paystack-signature")
+    signature = request.headers.get(
+        "x-paystack-signature"
+    )
 
-    if not paystack_signature:
-        raise HTTPException(status_code=401, detail="Missing Paystack signature")
-
-    computed_signature = hmac.new(
-        paystack_secret_key.encode("utf-8"),
+    if not verify_paystack_signature(
         raw_body,
-        hashlib.sha512,
-    ).hexdigest()
+        signature,
+        paystack_secret_key,
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid Paystack signature",
+        )
 
-    if not hmac.compare_digest(computed_signature, paystack_signature):
-        raise HTTPException(status_code=401, detail="Invalid Paystack signature")
+    try:
+        payload = json.loads(raw_body)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid webhook payload",
+        ) from error
 
-    payload = await request.json()
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid webhook payload",
+        )
 
     event = payload.get("event")
-    data = payload.get("data", {})
 
     if event != "charge.success":
         return {
             "status": "ignored",
-            "message": f"Ignored event {event}",
+            "message": "Webhook event ignored",
         }
 
-    reference = data.get("reference")
-    paid_amount_kobo = data.get("amount")
-    paystack_status = data.get("status")
+    data = payload.get("data")
 
-    if not reference:
-        raise HTTPException(status_code=400, detail="Missing transaction reference")
-
-    tx_result = await db.execute(
-        select(Transaction).where(Transaction.provider_reference == reference)
-    )
-    transaction = tx_result.scalar_one_or_none()
-
-    if not transaction:
-        raise HTTPException(status_code=404, detail="Transaction not found")
-
-    order_result = await db.execute(
-        select(Order)
-        .options(selectinload(Order.items))
-        .where(Order.id == transaction.order_id)
-    )
-    order = order_result.scalar_one_or_none()
-
-    if not order:
-        raise HTTPException(status_code=404, detail="Order not found")
-
-    expected_amount_kobo = int(order.total * 100)
-
-    if paystack_status == "success" and paid_amount_kobo == expected_amount_kobo:
-        order = await mark_order_paid_and_deduct_inventory(
-            db=db,
-            order=order,
-            transaction=transaction,
-            raw_response=payload,
+    if not isinstance(data, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid webhook payload",
         )
 
-        return {
-            "status": "success",
-            "message": "Webhook processed successfully",
-            "order_number": order.order_number,
-            "order_status": order.status,
-            "inventory_deducted": order.inventory_deducted,
-        }
+    try:
+        reference = validate_paystack_reference(
+            data.get("reference")
+        )
+    except PaystackServiceError as error:
+        _raise_paystack_error(error)
 
-    transaction.raw_response = payload
-    transaction.status = paystack_status or "failed"
-    await db.commit()
+    try:
+        await require_authorized_payment_reference(
+            db,
+            provider=PAYSTACK_PROVIDER,
+            reference=reference,
+        )
+    except PaymentConfirmationError as error:
+        if error.status_code == 404:
+            return {
+                "status": "ignored",
+                "message": "Webhook event ignored",
+            }
+
+        _raise_confirmation_error(error)
+
+    result = await _confirm_verified_payment(
+        db,
+        reference=reference,
+        secret_key=paystack_secret_key,
+        source="webhook",
+    )
 
     return {
-        "status": "failed",
-        "message": "Payment amount/status did not match",
-        "order_number": order.order_number,
-        "order_status": order.status,
-        "inventory_deducted": order.inventory_deducted,
+        "status": result.status,
+        "message": (
+            "Webhook processed successfully"
+            if result.status == "success"
+            else "Payment was not successful"
+        ),
+        "order_number": result.order_number,
+        "payment_status": result.payment_status,
+        "fulfillment_status": result.fulfillment_status,
+        "order_status": result.order_status,
+        "inventory_deducted": result.inventory_deducted,
+        "already_confirmed": result.already_confirmed,
     }

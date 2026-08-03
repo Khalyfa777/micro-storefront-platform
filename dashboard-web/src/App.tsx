@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useState } from "react";
 import { LoginPage } from "./pages/LoginPage";
 import { OrdersPage } from "./pages/OrdersPage";
+import { FulfillmentPage } from "./pages/FulfillmentPage";
 import { ProductsPage } from "./pages/ProductsPage";
 import { StoreProfilePage } from "./pages/StoreProfilePage";
 import { SecurityPage } from "./pages/SecurityPage";
@@ -12,6 +13,10 @@ import type {
   AdminSellerListItem,
   AdminSellerListResponse,
 } from "./types/admin-seller";
+import type {
+  AdminSellerOnboardingSettings,
+  SellerOnboardingSettingsDraft,
+} from "./types/seller-onboarding-settings";
 import { Sidebar } from "./layouts/Sidebar";
 import { DashboardShell } from "./layouts/DashboardShell";
 import {
@@ -123,6 +128,12 @@ type SubscriptionPlanDraft = {
   can_receive_online_payments: boolean;
   is_active: boolean;
 };
+const initialSellerOnboardingSettingsDraft:
+  SellerOnboardingSettingsDraft = {
+    freeTrialEnabled: true,
+    trialDays: "14",
+  };
+
 type StoreSubscriptionUsage = {
   plan_name: string;
   display_name: string;
@@ -566,6 +577,9 @@ type ProductOrderField = {
   help_text: string;
   is_required: boolean;
   is_sensitive: boolean;
+  collection_phase: "checkout" | "fulfillment";
+  customer_visible: boolean;
+  seller_visible: boolean;
   include_in_whatsapp: boolean;
   is_active: boolean;
   sort_order: number;
@@ -872,7 +886,19 @@ function normalizeProductOrderFields(
           ? field.is_required
           : false,
       is_sensitive: isSensitive,
-      include_in_whatsapp: isSensitive
+      collection_phase:
+        field.collection_phase === "fulfillment"
+          ? "fulfillment"
+          : "checkout",
+      customer_visible:
+        typeof field.customer_visible === "boolean"
+          ? field.customer_visible
+          : true,
+      seller_visible:
+        typeof field.seller_visible === "boolean"
+          ? field.seller_visible
+          : true,
+      include_in_whatsapp: isSensitive || field.collection_phase === "fulfillment"
         ? false
         : typeof field.include_in_whatsapp === "boolean"
           ? field.include_in_whatsapp
@@ -904,8 +930,11 @@ function serializeProductOrderFields(
     help_text: field.help_text.trim() || null,
     is_required: field.is_required,
     is_sensitive: field.is_sensitive,
+    collection_phase: field.collection_phase,
+    customer_visible: field.customer_visible,
+    seller_visible: field.seller_visible,
     include_in_whatsapp:
-      field.is_sensitive
+      field.is_sensitive || field.collection_phase === "fulfillment"
         ? false
         : field.include_in_whatsapp,
     is_active: field.is_active,
@@ -1213,6 +1242,7 @@ function formatOrderStatusActionLabel(status: string): string {
 
 type DashboardTab =
   | "orders"
+  | "fulfillment"
   | "products"
   | "settings"
   | "security"
@@ -1223,6 +1253,7 @@ type DashboardTab =
 
 const dashboardTabs: DashboardTab[] = [
   "orders",
+  "fulfillment",
   "products",
   "settings",
   "security",
@@ -1241,6 +1272,7 @@ const platformAdminTabs: DashboardTab[] = [
 
 const merchantTabs: DashboardTab[] = [
   "orders",
+  "fulfillment",
   "products",
   "settings",
   "security",
@@ -1452,6 +1484,30 @@ const [email, setEmail] = useState("");
   const [subscriptionPlans, setSubscriptionPlans] = useState<AdminSubscriptionPlanItem[]>([]);
   const [planDrafts, setPlanDrafts] = useState<Record<string, SubscriptionPlanDraft>>({});
   const [loadingSubscriptionPlans, setLoadingSubscriptionPlans] = useState(false);
+  const [
+    sellerOnboardingSettings,
+    setSellerOnboardingSettings,
+  ] = useState<
+    AdminSellerOnboardingSettings | null
+  >(null);
+  const [
+    sellerOnboardingSettingsDraft,
+    setSellerOnboardingSettingsDraft,
+  ] = useState<SellerOnboardingSettingsDraft>(
+    initialSellerOnboardingSettingsDraft,
+  );
+  const [
+    loadingSellerOnboardingSettings,
+    setLoadingSellerOnboardingSettings,
+  ] = useState(false);
+  const [
+    savingSellerOnboardingSettings,
+    setSavingSellerOnboardingSettings,
+  ] = useState(false);
+  const [
+    sellerOnboardingSettingsError,
+    setSellerOnboardingSettingsError,
+  ] = useState("");
   const [adminSubscriptionSummary, setAdminSubscriptionSummary] = useState<AdminSubscriptionSummary | null>(null);
   const [loadingAdminSubscriptionSummary, setLoadingAdminSubscriptionSummary] = useState(false);
   const [adminSubscriptionPayments, setAdminSubscriptionPayments] = useState<AdminSubscriptionPaymentItem[]>([]);
@@ -2108,6 +2164,144 @@ try {
   }
 
 
+  async function loadSellerOnboardingSettings() {
+    if (!isPlatformAdmin) {
+      return;
+    }
+
+    setLoadingSellerOnboardingSettings(true);
+    setSellerOnboardingSettingsError("");
+
+    try {
+      const data = (
+        await apiFetch(
+          "/admin/seller-onboarding-settings",
+        )
+      ) as AdminSellerOnboardingSettings;
+
+      setSellerOnboardingSettings(data);
+      setSellerOnboardingSettingsDraft({
+        freeTrialEnabled:
+          data.free_trial_enabled,
+        trialDays: String(data.trial_days),
+      });
+    } catch (loadError) {
+      setSellerOnboardingSettings(null);
+      setSellerOnboardingSettingsError(
+        loadError instanceof Error
+          ? loadError.message
+          : (
+            "Could not load seller "
+            + "onboarding defaults."
+          ),
+      );
+    } finally {
+      setLoadingSellerOnboardingSettings(
+        false,
+      );
+    }
+  }
+
+
+  function updateSellerOnboardingSettingsDraft(
+    field: keyof SellerOnboardingSettingsDraft,
+    value: string | boolean,
+  ) {
+    setSellerOnboardingSettingsDraft(
+      (current) => ({
+        ...current,
+        [field]: value,
+      }),
+    );
+  }
+
+
+  async function saveSellerOnboardingSettings() {
+    if (!sellerOnboardingSettings) {
+      setSellerOnboardingSettingsError(
+        "Refresh onboarding defaults before saving.",
+      );
+      return;
+    }
+
+    const trialDays = Number(
+      sellerOnboardingSettingsDraft.trialDays,
+    );
+
+    if (
+      !Number.isInteger(trialDays) ||
+      trialDays < 1 ||
+      trialDays > 365
+    ) {
+      setSellerOnboardingSettingsError(
+        "Free-trial duration must be a whole number from 1 to 365 days.",
+      );
+      return;
+    }
+
+    setSavingSellerOnboardingSettings(true);
+    setSellerOnboardingSettingsError("");
+    setError("");
+    setMessage("");
+
+    try {
+      const updated = (
+        await apiFetch(
+          "/admin/seller-onboarding-settings",
+          {
+            method: "PATCH",
+            body: JSON.stringify({
+              expected_updated_at:
+                sellerOnboardingSettings
+                  .updated_at,
+              free_trial_enabled:
+                sellerOnboardingSettingsDraft
+                  .freeTrialEnabled,
+              trial_days: trialDays,
+            }),
+          },
+        )
+      ) as AdminSellerOnboardingSettings;
+
+      setSellerOnboardingSettings(updated);
+      setSellerOnboardingSettingsDraft({
+        freeTrialEnabled:
+          updated.free_trial_enabled,
+        trialDays: String(
+          updated.trial_days,
+        ),
+      });
+      setMessage(
+        updated.free_trial_enabled
+          ? (
+            "Seller onboarding defaults saved. "
+            + `New sellers will receive a ${
+              updated.trial_days
+            }-day free trial.`
+          )
+          : (
+            "Seller onboarding defaults saved. "
+            + "New sellers will start paid "
+            + "access immediately."
+          ),
+      );
+    } catch (saveError) {
+      setSellerOnboardingSettingsError(
+        saveError instanceof Error
+          ? saveError.message
+          : (
+            "Could not save seller "
+            + "onboarding defaults."
+          ),
+      );
+    } finally {
+      setSavingSellerOnboardingSettings(
+        false,
+      );
+    }
+  }
+
+
   function updatePlanDraft(
     planName: string,
     key: keyof SubscriptionPlanDraft,
@@ -2595,6 +2789,8 @@ try {
               ),
             );
 
+          void loadSellerOnboardingSettings();
+
           return;
         }
 
@@ -2610,6 +2806,8 @@ try {
                     ),
               ),
             );
+
+          void loadSellerOnboardingSettings();
 
           return;
         }
@@ -2796,10 +2994,13 @@ try {
                       ? "Payments"
                       : activeTab === "security"
                         ? "Security"
-                        : selectedStore?.name || "Dashboard"}
+                        : activeTab === "fulfillment"
+                          ? "Fulfilment workspace"
+                          : selectedStore?.name || "Dashboard"}
             </h1>
             <p className="muted">
               {activeTab === "orders" && "Track customer orders and payment status."}
+              {activeTab === "fulfillment" && "Deliver paid digital orders securely and handle exceptions."}
               {activeTab === "products" && "Add, edit, and manage your products."}
               {activeTab === "settings" && "Update your public store profile."}
               {activeTab === "security" && "Change your password and protect active sessions."}
@@ -2914,6 +3115,13 @@ try {
           />
         )}
 
+        {activeTab === "fulfillment" && (
+          <FulfillmentPage
+            selectedStoreId={selectedStore?.id || null}
+            apiFetch={apiFetch}
+          />
+        )}
+
         {activeTab === "products" && (
           <ProductsPage
             products={products}
@@ -3003,6 +3211,15 @@ try {
                   loadAdminSellers(false)
                 }
                 subscriptionPlans={subscriptionPlans}
+                sellerOnboardingSettings={
+                  sellerOnboardingSettings
+                }
+                loadingSellerOnboardingSettings={
+                  loadingSellerOnboardingSettings
+                }
+                sellerOnboardingSettingsError={
+                  sellerOnboardingSettingsError
+                }
               />
             )}
 
@@ -3029,6 +3246,30 @@ try {
                 }
                 saveSubscriptionPlan={
                   saveSubscriptionPlan
+                }
+                sellerOnboardingSettings={
+                  sellerOnboardingSettings
+                }
+                sellerOnboardingSettingsDraft={
+                  sellerOnboardingSettingsDraft
+                }
+                loadingSellerOnboardingSettings={
+                  loadingSellerOnboardingSettings
+                }
+                savingSellerOnboardingSettings={
+                  savingSellerOnboardingSettings
+                }
+                sellerOnboardingSettingsError={
+                  sellerOnboardingSettingsError
+                }
+                loadSellerOnboardingSettings={
+                  loadSellerOnboardingSettings
+                }
+                updateSellerOnboardingSettingsDraft={
+                  updateSellerOnboardingSettingsDraft
+                }
+                saveSellerOnboardingSettings={
+                  saveSellerOnboardingSettings
                 }
               />
             )}

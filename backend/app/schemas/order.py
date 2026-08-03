@@ -124,6 +124,7 @@ def _normalize_selected_options(
 
 class OrderItemCreate(BaseModel):
     product_id: UUID
+    variant_id: UUID | None = None
     quantity: int = Field(
         ge=1,
         le=100,
@@ -288,10 +289,12 @@ class OrderStatusUpdate(BaseModel):
 class OrderItemResponse(BaseModel):
     id: UUID
     product_id: UUID
+    variant_id: UUID | None = None
     product_name: str
     product_type: str = "physical"
     selected_options: dict[str, object] = Field(default_factory=dict)
     configuration_snapshot: list[dict[str, object]] = Field(default_factory=list)
+    variant_snapshot: dict[str, object] = Field(default_factory=dict)
     unit_price: Decimal
     quantity: int
     line_total: Decimal
@@ -307,6 +310,9 @@ class OrderResponse(BaseModel):
     store_slug: str | None = None
     order_number: str
     status: str
+    payment_status: str = "pending"
+    fulfillment_status: str = "not_started"
+    paid_at: datetime | None = None
     source: str = "web_checkout"
     fulfillment_method: str = "seller_confirmation"
     whatsapp_handoff_status: str = "not_requested"

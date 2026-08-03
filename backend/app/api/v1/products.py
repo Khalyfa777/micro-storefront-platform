@@ -15,13 +15,22 @@ from app.api.deps import require_store_owner
 from app.db.session import get_db
 
 from app.models import (
+    InventoryPool,
     Product,
     ProductOrderField,
     ProductOrderFieldOption,
+    ProductVariant,
     Store,
 )
 
-from app.schemas.product import ProductCreate, ProductResponse, ProductUpdate
+from app.schemas.product import (
+    ProductCreate,
+    ProductResponse,
+    ProductUpdate,
+    ProductVariantCreate,
+    ProductVariantResponse,
+    ProductVariantUpdate,
+)
 from app.schemas.product_order_field import (
     ProductOrderFieldResponse,
     ProductOrderFieldsReplace,
@@ -29,6 +38,10 @@ from app.schemas.product_order_field import (
 from app.services.conversational_ordering import (
     normalize_fulfillment_configuration,
     validate_order_field_definitions,
+)
+from app.services.fulfillment import (
+    FulfillmentError,
+    validate_variant_customer_fields,
 )
 from app.services.image_upload import (
     delete_managed_image_if_unreferenced,
@@ -131,6 +144,55 @@ async def _replace_product_order_fields_in_transaction(
     await db.flush()
 
 
+def _raise_fulfillment_error(error: FulfillmentError) -> None:
+    raise HTTPException(
+        status_code=error.status_code,
+        detail=error.message,
+    ) from error
+
+
+def _validate_variant_fields(
+    *,
+    variant_payload: ProductVariantCreate,
+    product: Product,
+) -> None:
+    try:
+        validate_variant_customer_fields(
+            required_keys=variant_payload.required_customer_field_keys,
+            product_fields=product.order_fields,
+        )
+    except FulfillmentError as error:
+        _raise_fulfillment_error(error)
+
+
+async def _validate_variant_pool(
+    db: AsyncSession,
+    *,
+    store_id: UUID,
+    payload: ProductVariantCreate,
+) -> None:
+    if payload.inventory_pool_id is None:
+        return
+    result = await db.execute(
+        select(InventoryPool).where(
+            InventoryPool.id == payload.inventory_pool_id,
+            InventoryPool.store_id == store_id,
+            InventoryPool.is_active.is_(True),
+        )
+    )
+    pool = result.scalar_one_or_none()
+    expected_type = (
+        "UNIQUE"
+        if payload.inventory_type == "UNIQUE"
+        else "SHARED_CAPACITY"
+    )
+    if pool is None or pool.pool_type != expected_type:
+        raise HTTPException(
+            status_code=422,
+            detail="The selected inventory pool is incompatible.",
+        )
+
+
 @router.get("/stores/{store_id}/products", response_model=list[ProductResponse])
 async def list_products(
     store: Store = Depends(require_store_owner),
@@ -141,7 +203,8 @@ async def list_products(
         .options(
             selectinload(Product.order_fields).selectinload(
                 ProductOrderField.options
-            )
+            ),
+            selectinload(Product.variants),
         )
         .where(Product.store_id == store.id)
         .order_by(Product.created_at.desc())
@@ -254,6 +317,36 @@ async def update_product(
                 order_fields_payload or []
             )
         )
+
+        result = await db.execute(
+            select(ProductVariant).where(
+                ProductVariant.product_id == product_id,
+                ProductVariant.store_id == store.id,
+                ProductVariant.is_active.is_(True),
+            )
+        )
+        proposed_keys = {
+            definition["key"]
+            for definition in (order_field_definitions or [])
+            if definition.get("is_active", True)
+        }
+        missing_requirements = sorted(
+            {
+                key
+                for variant in result.scalars().all()
+                for key in (variant.required_customer_field_keys or [])
+                if key not in proposed_keys
+            }
+        )
+        if missing_requirements:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Active variants still require these order fields: "
+                    + ", ".join(missing_requirements)
+                    + "."
+                ),
+            )
 
     changes_active_state = (
         "is_active" in update_data
@@ -488,7 +581,8 @@ async def _get_owned_product_with_order_fields(
         .options(
             selectinload(Product.order_fields).selectinload(
                 ProductOrderField.options
-            )
+            ),
+            selectinload(Product.variants),
         )
         .where(
             Product.id == product_id,
@@ -545,6 +639,36 @@ async def replace_product_order_fields(
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
+    variant_result = await db.execute(
+        select(ProductVariant).where(
+            ProductVariant.product_id == product.id,
+            ProductVariant.store_id == store.id,
+            ProductVariant.is_active.is_(True),
+        )
+    )
+    proposed_keys = {
+        definition["key"]
+        for definition in definitions
+        if definition.get("is_active", True)
+    }
+    missing_requirements = sorted(
+        {
+            key
+            for variant in variant_result.scalars().all()
+            for key in (variant.required_customer_field_keys or [])
+            if key not in proposed_keys
+        }
+    )
+    if missing_requirements:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Active variants still require these order fields: "
+                + ", ".join(missing_requirements)
+                + "."
+            ),
+        )
+
     try:
         await _replace_product_order_fields_in_transaction(
             db,
@@ -561,6 +685,127 @@ async def replace_product_order_fields(
         db,
     )
     return configured_product.order_fields
+
+
+@router.post(
+    "/stores/{store_id}/products/{product_id}/variants",
+    response_model=ProductVariantResponse,
+)
+async def create_product_variant(
+    product_id: UUID,
+    payload: ProductVariantCreate,
+    store: Store = Depends(require_store_owner),
+    db: AsyncSession = Depends(get_db),
+):
+    product = await _get_owned_product_with_order_fields(
+        product_id,
+        store,
+        db,
+        lock=True,
+    )
+    _validate_variant_fields(variant_payload=payload, product=product)
+    await _validate_variant_pool(db, store_id=store.id, payload=payload)
+    variant = ProductVariant(
+        store_id=store.id,
+        product_id=product.id,
+        **payload.model_dump(),
+    )
+    db.add(variant)
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    await db.refresh(variant)
+    return variant
+
+
+@router.patch(
+    "/stores/{store_id}/products/{product_id}/variants/{variant_id}",
+    response_model=ProductVariantResponse,
+)
+async def update_product_variant(
+    product_id: UUID,
+    variant_id: UUID,
+    payload: ProductVariantUpdate,
+    store: Store = Depends(require_store_owner),
+    db: AsyncSession = Depends(get_db),
+):
+    product = await _get_owned_product_with_order_fields(
+        product_id,
+        store,
+        db,
+        lock=True,
+    )
+    result = await db.execute(
+        select(ProductVariant)
+        .where(
+            ProductVariant.id == variant_id,
+            ProductVariant.product_id == product.id,
+            ProductVariant.store_id == store.id,
+        )
+        .with_for_update()
+    )
+    variant = result.scalar_one_or_none()
+    if variant is None:
+        raise HTTPException(status_code=404, detail="Variant not found")
+
+    merged = {
+        "name": variant.name,
+        "price": variant.price,
+        "currency": variant.currency,
+        "required_customer_field_keys": variant.required_customer_field_keys,
+        "fulfillment_mode": variant.fulfillment_mode,
+        "inventory_type": variant.inventory_type,
+        "inventory_pool_id": variant.inventory_pool_id,
+        "capacity": variant.capacity,
+        "seller_instructions": variant.seller_instructions,
+        "customer_instructions": variant.customer_instructions,
+        "expected_delivery_minutes": variant.expected_delivery_minutes,
+        "notification_priority": variant.notification_priority,
+        "is_available": variant.is_available,
+        "is_active": variant.is_active,
+        "low_stock_threshold": variant.low_stock_threshold,
+    }
+    merged.update(payload.model_dump(exclude_unset=True))
+    try:
+        validated = ProductVariantCreate.model_validate(merged)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    _validate_variant_fields(variant_payload=validated, product=product)
+    await _validate_variant_pool(db, store_id=store.id, payload=validated)
+    for key, value in validated.model_dump().items():
+        setattr(variant, key, value)
+    await db.commit()
+    await db.refresh(variant)
+    return variant
+
+
+@router.delete(
+    "/stores/{store_id}/products/{product_id}/variants/{variant_id}",
+)
+async def deactivate_product_variant(
+    product_id: UUID,
+    variant_id: UUID,
+    store: Store = Depends(require_store_owner),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(ProductVariant)
+        .where(
+            ProductVariant.id == variant_id,
+            ProductVariant.product_id == product_id,
+            ProductVariant.store_id == store.id,
+        )
+        .with_for_update()
+    )
+    variant = result.scalar_one_or_none()
+    if variant is None:
+        raise HTTPException(status_code=404, detail="Variant not found")
+    variant.is_active = False
+    variant.is_available = False
+    await db.commit()
+    return {"status": "success", "message": "Variant deactivated successfully"}
 
 
 # ============================

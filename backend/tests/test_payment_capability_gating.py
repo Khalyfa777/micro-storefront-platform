@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -84,6 +85,8 @@ def build_settings(**overrides):
     values = {
         **DEPLOYED_SETTINGS,
         "PAYMENTS_ENABLED": False,
+        "TG_DIGITAL_HUB_PAYSTACK_ENABLED": False,
+        "TG_DIGITAL_HUB_STORE_ID": None,
         "PAYSTACK_SECRET_KEY": "",
         "PAYSTACK_PUBLIC_KEY": "",
     }
@@ -277,10 +280,26 @@ async def test_public_payment_flag_fails_closed_without_plan_query(
 async def test_public_payment_flag_requires_platform_and_plan(
     monkeypatch,
 ):
+    store_id = uuid4()
     monkeypatch.setattr(
         settings,
         "PAYMENTS_ENABLED",
         True,
+    )
+    monkeypatch.setattr(
+        settings,
+        "TG_DIGITAL_HUB_PAYSTACK_ENABLED",
+        True,
+    )
+    monkeypatch.setattr(
+        settings,
+        "TG_DIGITAL_HUB_STORE_ID",
+        store_id,
+    )
+    monkeypatch.setattr(
+        settings,
+        "PAYSTACK_SECRET_KEY",
+        "sk_test_secret",
     )
 
     plan = SimpleNamespace(
@@ -291,7 +310,16 @@ async def test_public_payment_flag_requires_platform_and_plan(
     available = await get_public_online_payment_flag(
         FakeSession([plan]),
         SimpleNamespace(
+            id=store_id,
             plan_name="starter",
+            publication_status="published",
+            is_active=True,
+            is_suspended=False,
+            subscription_status="active",
+            subscription_ends_at=(
+                datetime.now(timezone.utc)
+                + timedelta(days=30)
+            ),
         ),
     )
 
@@ -335,3 +363,51 @@ async def test_seller_usage_reports_effective_payment_capability(
 
     assert response.can_receive_online_payments is False
     assert response.plan_is_active is True
+
+
+@pytest.mark.asyncio
+async def test_seller_usage_unknown_plan_fails_closed(
+    monkeypatch,
+):
+    store_id = uuid4()
+    monkeypatch.setattr(
+        settings,
+        "PAYMENTS_ENABLED",
+        True,
+    )
+    monkeypatch.setattr(
+        settings,
+        "TG_DIGITAL_HUB_PAYSTACK_ENABLED",
+        True,
+    )
+    monkeypatch.setattr(
+        settings,
+        "TG_DIGITAL_HUB_STORE_ID",
+        store_id,
+    )
+    monkeypatch.setattr(
+        settings,
+        "PAYSTACK_SECRET_KEY",
+        "sk_test_secret",
+    )
+    store = SimpleNamespace(
+        id=store_id,
+        slug="tgdigitalhub",
+        plan_name="unknown",
+        monthly_fee=0,
+        publication_status="published",
+        is_active=True,
+        is_suspended=False,
+        subscription_status="active",
+        subscription_ends_at=(
+            datetime.now(timezone.utc)
+            + timedelta(days=30)
+        ),
+    )
+
+    response = await get_store_subscription_usage(
+        store=store,
+        db=FakeSession([0, None]),
+    )
+
+    assert response.can_receive_online_payments is False

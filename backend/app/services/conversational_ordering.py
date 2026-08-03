@@ -376,7 +376,22 @@ def _field_identity(field: Any) -> tuple[str, str, str]:
 def validate_order_field_definition(field: Any) -> dict[str, Any]:
     key, label, field_type = _field_identity(field)
     is_sensitive = bool(_read(field, "is_sensitive", False))
+    collection_phase = str(
+        _read(field, "collection_phase", "checkout") or "checkout"
+    ).strip().lower()
+    if collection_phase not in {"checkout", "fulfillment"}:
+        raise ValueError(
+            f"Collection phase for {key} must be checkout or fulfillment."
+        )
+    customer_visible = bool(_read(field, "customer_visible", True))
+    seller_visible = bool(_read(field, "seller_visible", True))
+    if not customer_visible and not seller_visible:
+        raise ValueError(
+            f"Order field {key} must be visible to the customer or seller."
+        )
     include_in_whatsapp = bool(_read(field, "include_in_whatsapp", True))
+    if collection_phase == "fulfillment":
+        include_in_whatsapp = False
 
     if is_sensitive and include_in_whatsapp:
         raise ValueError(
@@ -428,6 +443,9 @@ def validate_order_field_definition(field: Any) -> dict[str, Any]:
         "help_text": (str(_read(field, "help_text") or "").strip() or None),
         "is_required": bool(_read(field, "is_required", False)),
         "is_sensitive": is_sensitive,
+        "collection_phase": collection_phase,
+        "customer_visible": customer_visible,
+        "seller_visible": seller_visible,
         "include_in_whatsapp": include_in_whatsapp,
         "is_active": bool(_read(field, "is_active", True)),
         "sort_order": int(_read(field, "sort_order", 0) or 0),
@@ -518,6 +536,8 @@ def _validate_scalar_value(
 def resolve_order_item_configuration(
     product: Any,
     submitted_options: Mapping[str, Any] | None,
+    *,
+    base_price: Any | None = None,
 ) -> ResolvedItemConfiguration:
     fields = [
         field
@@ -546,7 +566,13 @@ def resolve_order_item_configuration(
             isinstance(raw_value, str) and not raw_value.strip()
         )
         if missing:
-            if bool(_read(field, "is_required", False)):
+            collection_phase = str(
+                _read(field, "collection_phase", "checkout") or "checkout"
+            ).strip().lower()
+            if (
+                bool(_read(field, "is_required", False))
+                and collection_phase == "checkout"
+            ):
                 raise ValueError(f"{label} is required.")
             continue
 
@@ -599,6 +625,11 @@ def resolve_order_item_configuration(
                 "value": resolved_value,
                 "display_value": display_value,
                 "is_sensitive": bool(_read(field, "is_sensitive", False)),
+                "collection_phase": str(
+                    _read(field, "collection_phase", "checkout") or "checkout"
+                ).strip().lower(),
+                "customer_visible": bool(_read(field, "customer_visible", True)),
+                "seller_visible": bool(_read(field, "seller_visible", True)),
                 "include_in_whatsapp": bool(
                     _read(field, "include_in_whatsapp", True)
                 ),
@@ -606,7 +637,10 @@ def resolve_order_item_configuration(
             }
         )
 
-    unit_price = _decimal(_read(product, "price"), label="Product price") + total_adjustment
+    unit_price = _decimal(
+        _read(product, "price") if base_price is None else base_price,
+        label="Product price",
+    ) + total_adjustment
     if unit_price <= 0:
         raise ValueError("Configured product price must remain greater than zero.")
     return ResolvedItemConfiguration(
@@ -728,6 +762,10 @@ def build_whatsapp_order_summary(order: Any, store_name: str) -> str:
 
     for index, item in enumerate(list(_read(order, "items", []) or []), start=1):
         lines.append(f"{index}. {_read(item, 'product_name')}")
+        item_variant = dict(_read(item, "variant_snapshot", {}) or {})
+        variant_name = str(item_variant.get("name") or "").strip()
+        if variant_name:
+            lines.append(f"   Variant: {variant_name}")
         for snapshot in list(_read(item, "configuration_snapshot", []) or []):
             if snapshot.get("is_sensitive") or not snapshot.get("include_in_whatsapp", True):
                 continue
