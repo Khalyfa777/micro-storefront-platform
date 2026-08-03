@@ -31,7 +31,7 @@ from app.services.payment_confirmation import (
 )
 
 
-EXPECTED_ALEMBIC_HEAD = "5a7c9e1b3d6f"
+EXPECTED_ALEMBIC_HEAD = "9d1f3b5c7e2a"
 EXPECTED_TEST_DATABASE = "storefront_platform_test"
 CONCURRENCY_TIMEOUT_SECONDS = 15
 
@@ -206,6 +206,7 @@ async def create_fixture(sessions):
         await session.flush()
 
         item = OrderItem(
+            store_id=store.id,
             order_id=order.id,
             product_id=product.id,
             product_name=product.name,

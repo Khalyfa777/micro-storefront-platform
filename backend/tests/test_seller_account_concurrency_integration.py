@@ -29,7 +29,7 @@ from app.schemas.seller import (
 )
 
 
-EXPECTED_ALEMBIC_HEAD = "f0a2b4d6e8c1"
+EXPECTED_ALEMBIC_HEAD = "9d1f3b5c7e2a"
 
 
 class StartGate:

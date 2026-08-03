@@ -29,7 +29,7 @@ from app.models import (
 )
 
 
-EXPECTED_ALEMBIC_HEAD = "f0a2b4d6e8c1"
+EXPECTED_ALEMBIC_HEAD = "9d1f3b5c7e2a"
 
 
 def validated_test_database_url() -> URL:
