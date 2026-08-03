@@ -17,6 +17,7 @@ from app.api.v1.payments import (
 from app.models import Transaction
 from app.schemas.order import PublicOrderCreate
 from app.schemas.payment import PaymentInitializeRequest
+from app.services.paystack import PaystackInitialization
 
 
 class FakeResult:
@@ -52,48 +53,24 @@ class FakeSession:
         self.commit_count += 1
 
 
-class FakeResponse:
-    status_code = 200
-
-    def json(self):
-        return {
-            "status": True,
-            "message": "Authorization URL created",
-            "data": {
-                "authorization_url": (
-                    "https://checkout.paystack.test/example"
-                ),
-                "access_code": "access-code",
-            },
-        }
+CAPTURED_INITIALIZATION = {}
 
 
-class FakeAsyncClient:
-    captured_payload = None
+async def initialize_test_transaction(**kwargs):
+    CAPTURED_INITIALIZATION.clear()
+    CAPTURED_INITIALIZATION.update(kwargs)
 
-    def __init__(self, *args, **kwargs):
-        del args, kwargs
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type,
-        exc,
-        traceback,
-    ):
-        del exc_type, exc, traceback
-
-    async def post(
-        self,
-        url,
-        headers,
-        json,
-    ):
-        del url, headers
-        type(self).captured_payload = json
-        return FakeResponse()
+    return PaystackInitialization(
+        authorization_url=(
+            "https://checkout.paystack.com/example"
+        ),
+        access_code="access-code",
+        reference=kwargs["reference"],
+        evidence={
+            "provider": "paystack",
+            "operation": "initialize",
+        },
+    )
 
 
 def build_order(
@@ -104,6 +81,7 @@ def build_order(
         id=uuid4(),
         order_number="SP-TEST-0001",
         status="pending",
+        payment_status="pending",
         store_id=uuid4(),
         customer_email=customer_email,
         total=Decimal("25.00"),
@@ -135,8 +113,13 @@ def configure_payment_dependencies(
     )
     monkeypatch.setattr(
         payments_module,
-        "ensure_plan_allows_online_payments",
+        "ensure_store_can_use_tg_paystack",
         allow_online_payments,
+    )
+    monkeypatch.setattr(
+        payments_module,
+        "initialize_paystack_transaction",
+        initialize_test_transaction,
     )
 
 
@@ -227,8 +210,14 @@ async def test_initialize_blocks_legacy_pending_link_without_payer_email(
         customer_email="customer@example.com"
     )
     legacy_transaction = SimpleNamespace(
+        provider="paystack",
+        order_id=order.id,
+        store_id=order.store_id,
+        amount=order.total,
+        currency=order.currency,
+        status="pending",
         authorization_url=(
-            "https://checkout.paystack.test/legacy"
+            "https://checkout.paystack.com/legacy"
         ),
         access_code="legacy-access",
         provider_reference="MSF-LEGACY",
@@ -268,12 +257,23 @@ async def test_initialize_reuses_only_matching_recorded_email(
         customer_email="customer@example.com"
     )
     transaction = SimpleNamespace(
+        provider="paystack",
+        order_id=order.id,
+        store_id=order.store_id,
+        amount=order.total,
+        currency=order.currency,
+        status="pending",
         authorization_url=(
-            "https://checkout.paystack.test/current"
+            "https://checkout.paystack.com/current"
         ),
         access_code="current-access",
         provider_reference="MSF-CURRENT",
         payer_email="customer@example.com",
+        raw_response={
+            "provider": "paystack",
+            "operation": "initialize",
+            "reference": "MSF-CURRENT",
+        },
     )
     db = FakeSession(
         [
@@ -296,6 +296,55 @@ async def test_initialize_reuses_only_matching_recorded_email(
         == transaction.authorization_url
     )
     assert result.reference == "MSF-CURRENT"
+    assert db.commit_count == 0
+
+
+@pytest.mark.asyncio
+async def test_initialize_rejects_mismatched_snapshot_evidence(
+    monkeypatch,
+):
+    configure_payment_dependencies(monkeypatch)
+    order = build_order(
+        customer_email="customer@example.com"
+    )
+    transaction = SimpleNamespace(
+        provider="paystack",
+        order_id=order.id,
+        store_id=order.store_id,
+        amount=order.total,
+        currency=order.currency,
+        status="pending",
+        authorization_url=(
+            "https://checkout.paystack.com/current"
+        ),
+        access_code="current-access",
+        provider_reference="MSF-CURRENT",
+        payer_email="customer@example.com",
+        raw_response={
+            "provider": "paystack",
+            "operation": "initialize",
+            "reference": "MSF-DIFFERENT",
+        },
+    )
+    db = FakeSession(
+        [
+            order,
+            build_store(order),
+            transaction,
+        ]
+    )
+
+    with pytest.raises(HTTPException) as captured:
+        await initialize_payment(
+            payload=PaymentInitializeRequest(
+                order_id=order.id,
+                customer_email="customer@example.com",
+            ),
+            db=db,
+        )
+
+    assert captured.value.status_code == 409
+    assert captured.value.detail == PAYMENT_LINK_UNSAFE_DETAIL
     assert db.commit_count == 0
 
 
@@ -339,12 +388,23 @@ async def test_initialize_rejects_recorded_transaction_email_mismatch(
 
     order = build_order()
     transaction = SimpleNamespace(
+        provider="paystack",
+        order_id=order.id,
+        store_id=order.store_id,
+        amount=order.total,
+        currency=order.currency,
+        status="pending",
         authorization_url=(
-            "https://checkout.paystack.test/current"
+            "https://checkout.paystack.com/current"
         ),
         access_code="current-access",
         provider_reference="MSF-CURRENT",
         payer_email="first@example.com",
+        raw_response={
+            "provider": "paystack",
+            "operation": "initialize",
+            "reference": "MSF-CURRENT",
+        },
     )
     db = FakeSession(
         [
@@ -375,12 +435,6 @@ async def test_initialize_persists_exact_email_used_with_provider(
     monkeypatch,
 ):
     configure_payment_dependencies(monkeypatch)
-    monkeypatch.setattr(
-        payments_module.httpx,
-        "AsyncClient",
-        FakeAsyncClient,
-    )
-
     order = build_order()
     db = FakeSession(
         [
@@ -409,6 +463,6 @@ async def test_initialize_persists_exact_email_used_with_provider(
     assert transaction.payer_email == (
         "customer@example.com"
     )
-    assert FakeAsyncClient.captured_payload["email"] == (
+    assert CAPTURED_INITIALIZATION["email"] == (
         "customer@example.com"
     )

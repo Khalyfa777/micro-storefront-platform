@@ -146,6 +146,9 @@ class ProductOrderFieldCreate(BaseModel):
     help_text: str | None = Field(default=None, max_length=1000)
     is_required: bool = False
     is_sensitive: bool = False
+    collection_phase: Literal["checkout", "fulfillment"] = "checkout"
+    customer_visible: bool = True
+    seller_visible: bool = True
     include_in_whatsapp: bool = True
     is_active: bool = True
     sort_order: int = Field(default=0, ge=0, le=10000)
@@ -156,6 +159,10 @@ class ProductOrderFieldCreate(BaseModel):
 
     @model_validator(mode="after")
     def enforce_order_field_policy(self):
+        if not self.customer_visible and not self.seller_visible:
+            raise ValueError("At least one fulfillment visibility must be enabled.")
+        if self.collection_phase == "fulfillment" and self.include_in_whatsapp:
+            self.include_in_whatsapp = False
         validate_order_field_definition(self.model_dump())
         return self
 
@@ -191,6 +198,9 @@ class ProductOrderFieldResponse(BaseModel):
     help_text: str | None = None
     is_required: bool
     is_sensitive: bool
+    collection_phase: str
+    customer_visible: bool
+    seller_visible: bool
     include_in_whatsapp: bool
     is_active: bool
     sort_order: int

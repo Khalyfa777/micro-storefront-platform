@@ -1,4 +1,6 @@
 from types import SimpleNamespace
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
 
@@ -57,14 +59,39 @@ async def test_public_payment_flag_fails_closed_for_unknown_plan(
 async def test_public_payment_flag_keeps_defined_plan_fallback(
     monkeypatch,
 ):
+    store_id = uuid4()
     monkeypatch.setattr(
         settings,
         "PAYMENTS_ENABLED",
         True,
     )
+    monkeypatch.setattr(
+        settings,
+        "TG_DIGITAL_HUB_PAYSTACK_ENABLED",
+        True,
+    )
+    monkeypatch.setattr(
+        settings,
+        "TG_DIGITAL_HUB_STORE_ID",
+        store_id,
+    )
+    monkeypatch.setattr(
+        settings,
+        "PAYSTACK_SECRET_KEY",
+        "sk_test_secret",
+    )
 
     store = SimpleNamespace(
+        id=store_id,
         plan_name="starter",
+        publication_status="published",
+        is_active=True,
+        is_suspended=False,
+        subscription_status="active",
+        subscription_ends_at=(
+            datetime.now(timezone.utc)
+            + timedelta(days=30)
+        ),
     )
 
     result = await get_public_online_payment_flag(

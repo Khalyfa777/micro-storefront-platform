@@ -4,6 +4,7 @@ import {
 
 type DashboardTab =
   | "orders"
+  | "fulfillment"
   | "products"
   | "settings"
   | "security"
@@ -131,6 +132,18 @@ export function Sidebar({
               onClick={() => onOpenTab("orders")}
             >
               Orders
+            </button>
+
+            <button
+              type="button"
+              className={
+                activeTab === "fulfillment"
+                  ? "nav-btn active"
+                  : "nav-btn"
+              }
+              onClick={() => onOpenTab("fulfillment")}
+            >
+              Fulfilment
             </button>
 
             <button

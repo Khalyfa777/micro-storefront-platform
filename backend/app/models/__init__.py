@@ -1,7 +1,19 @@
 from app.models.user import User
 from app.models.store import Store
-from app.models.product import Product
+from app.models.product import Product, ProductVariant
 from app.models.order import Order, OrderItem
+from app.models.fulfillment import (
+    FulfillmentEvent,
+    FulfillmentInventoryItem,
+    FulfillmentJob,
+    InventoryPool,
+)
+from app.models.fulfillment_operations import (
+    FulfillmentCustomerField,
+    FulfillmentDeliveryToken,
+    FulfillmentInternalNote,
+    NotificationOutbox,
+)
 from app.models.transaction import Transaction
 from app.models.subscription_payment import SubscriptionPayment
 from app.models.subscription_plan import SubscriptionPlan

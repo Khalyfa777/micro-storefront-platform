@@ -1,6 +1,7 @@
 from functools import lru_cache
+from uuid import UUID
 
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -36,13 +37,47 @@ class Settings(BaseSettings):
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
 
     PAYMENTS_ENABLED: bool = False
+    TG_DIGITAL_HUB_PAYSTACK_ENABLED: bool = False
+    TG_DIGITAL_HUB_STORE_ID: UUID | None = None
     PAYSTACK_SECRET_KEY: str = ""
     PAYSTACK_PUBLIC_KEY: str = ""
+    FULFILLMENT_ENCRYPTION_KEY: str = ""
+    FULFILLMENT_DELIVERY_TOKEN_TTL_SECONDS: int = 7 * 24 * 60 * 60
+    FULFILLMENT_RESERVATION_TTL_SECONDS: int = 30 * 60
+    FULFILLMENT_ASSISTED_TTL_SECONDS: int = 15 * 60
+    FULFILLMENT_ACTION_WARNING_SECONDS: int = 30 * 60
+    NOTIFICATION_MAX_ATTEMPTS: int = 5
+    NOTIFICATION_RETRY_BASE_SECONDS: int = 60
+    NOTIFICATION_RETRY_MAX_SECONDS: int = 60 * 60
+    NOTIFICATION_SMTP_HOST: str = ""
+    NOTIFICATION_SMTP_PORT: int = 587
+    NOTIFICATION_SMTP_USERNAME: str = ""
+    NOTIFICATION_SMTP_PASSWORD: str = ""
+    NOTIFICATION_SMTP_USE_TLS: bool = True
+    NOTIFICATION_SMTP_TIMEOUT_SECONDS: int = 15
+    NOTIFICATION_FROM_EMAIL: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",
         extra="ignore",
     )
+
+    @field_validator(
+        "TG_DIGITAL_HUB_STORE_ID",
+        mode="before",
+    )
+    @classmethod
+    def normalize_optional_store_id(
+        cls,
+        value: object,
+    ) -> object | None:
+        if value is None:
+            return None
+
+        if isinstance(value, str) and not value.strip():
+            return None
+
+        return value
 
     @model_validator(mode="after")
     def validate_settings(self):
@@ -82,6 +117,58 @@ class Settings(BaseSettings):
             if value <= 0:
                 raise ValueError(
                     f"{name} must be greater than zero."
+                )
+
+        positive_fulfillment_settings = {
+            "FULFILLMENT_DELIVERY_TOKEN_TTL_SECONDS": (
+                self.FULFILLMENT_DELIVERY_TOKEN_TTL_SECONDS
+            ),
+            "FULFILLMENT_RESERVATION_TTL_SECONDS": (
+                self.FULFILLMENT_RESERVATION_TTL_SECONDS
+            ),
+            "FULFILLMENT_ASSISTED_TTL_SECONDS": (
+                self.FULFILLMENT_ASSISTED_TTL_SECONDS
+            ),
+            "FULFILLMENT_ACTION_WARNING_SECONDS": (
+                self.FULFILLMENT_ACTION_WARNING_SECONDS
+            ),
+            "NOTIFICATION_MAX_ATTEMPTS": self.NOTIFICATION_MAX_ATTEMPTS,
+            "NOTIFICATION_RETRY_BASE_SECONDS": (
+                self.NOTIFICATION_RETRY_BASE_SECONDS
+            ),
+            "NOTIFICATION_RETRY_MAX_SECONDS": (
+                self.NOTIFICATION_RETRY_MAX_SECONDS
+            ),
+            "NOTIFICATION_SMTP_PORT": self.NOTIFICATION_SMTP_PORT,
+            "NOTIFICATION_SMTP_TIMEOUT_SECONDS": (
+                self.NOTIFICATION_SMTP_TIMEOUT_SECONDS
+            ),
+        }
+
+        for name, value in positive_fulfillment_settings.items():
+            if value <= 0:
+                raise ValueError(
+                    f"{name} must be greater than zero."
+                )
+
+        if self.TG_DIGITAL_HUB_PAYSTACK_ENABLED:
+            if not self.PAYMENTS_ENABLED:
+                raise ValueError(
+                    "PAYMENTS_ENABLED must be true when "
+                    "TG_DIGITAL_HUB_PAYSTACK_ENABLED is true."
+                )
+
+            if self.TG_DIGITAL_HUB_STORE_ID is None:
+                raise ValueError(
+                    "TG_DIGITAL_HUB_STORE_ID must contain the verified "
+                    "immutable store UUID when TG Digital Hub Paystack "
+                    "is enabled."
+                )
+
+            if not self.PAYSTACK_SECRET_KEY:
+                raise ValueError(
+                    "PAYSTACK_SECRET_KEY must be configured when "
+                    "TG Digital Hub Paystack is enabled."
                 )
 
         if self.IMAGE_UPLOAD_STORE_QUOTA_BYTES < self.IMAGE_UPLOAD_MAX_BYTES:

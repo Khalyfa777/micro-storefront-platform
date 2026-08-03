@@ -1,6 +1,8 @@
 from fastapi import APIRouter
 from app.api.v1 import (
     auth,
+    fulfillment,
+    fulfillment_operations,
     invitations,
     orders,
     payments,
@@ -20,6 +22,8 @@ api_router.include_router(products.router)
 api_router.include_router(public.router)
 api_router.include_router(orders.router)
 api_router.include_router(payments.router)
+api_router.include_router(fulfillment.router)
+api_router.include_router(fulfillment_operations.router)
 api_router.include_router(sellers.router)
 api_router.include_router(invitations.router)
 api_router.include_router(seller_accounts.router)

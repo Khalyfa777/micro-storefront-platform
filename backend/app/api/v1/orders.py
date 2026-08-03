@@ -1,4 +1,5 @@
 import hmac
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Annotated, Any, Iterable
 from uuid import UUID, uuid4
@@ -19,10 +20,12 @@ from app.api.deps import require_store_owner
 from app.db.session import get_db
 
 from app.models import (
+    InventoryPool,
     Order,
     OrderItem,
     Product,
     ProductOrderField,
+    ProductVariant,
     Store,
 )
 from app.schemas.order import (
@@ -53,6 +56,14 @@ from app.services.conversational_ordering import (
     resolve_order_fulfillment_method,
     resolve_order_item_configuration,
     resolve_order_location,
+)
+from app.services.fulfillment import (
+    FulfillmentError,
+    activate_paid_order_fulfillment,
+    cancel_order_fulfillment,
+    reserve_and_create_fulfillment_job,
+    release_expired_unpaid_reservations,
+    variant_snapshot,
 )
 
 
@@ -101,6 +112,8 @@ def _aggregate_product_quantities(
     quantities: dict[UUID, int] = {}
 
     for item in items:
+        if getattr(item, "variant_id", None) is not None:
+            continue
         product_id = item.product_id
         quantities[product_id] = (
             quantities.get(product_id, 0)
@@ -167,7 +180,8 @@ async def _lock_order_products(
                 Product.order_fields
             ).selectinload(
                 ProductOrderField.options
-            )
+            ),
+            selectinload(Product.variants),
         )
 
     result = await db.execute(query)
@@ -258,6 +272,17 @@ async def create_public_order(
     if access_error:
         raise HTTPException(status_code=403, detail=access_error)
 
+    try:
+        await release_expired_unpaid_reservations(
+            db,
+            store_id=store.id,
+        )
+    except FulfillmentError as error:
+        raise HTTPException(
+            status_code=error.status_code,
+            detail=error.message,
+        ) from error
+
     product_ids = [
         item.product_id
         for item in payload.items
@@ -286,21 +311,12 @@ async def create_public_order(
             ),
         )
 
-    requested_quantities = (
-        _aggregate_product_quantities(
-            payload.items
-        )
-    )
-
-    for product_id, requested_quantity in (
-        requested_quantities.items()
-    ):
+    requested_quantities = _aggregate_product_quantities(payload.items)
+    for product_id, requested_quantity in requested_quantities.items():
         product = products[product_id]
-
         if (
             product.stock_quantity is not None
-            and requested_quantity
-            > product.stock_quantity
+            and requested_quantity > product.stock_quantity
         ):
             raise HTTPException(
                 status_code=400,
@@ -308,6 +324,62 @@ async def create_public_order(
                     f"Only {product.stock_quantity} "
                     f"left in stock for {product.name}"
                 ),
+            )
+
+    requested_variant_ids = sorted(
+        {
+            item.variant_id
+            for item in payload.items
+            if item.variant_id is not None
+        },
+        key=str,
+    )
+    variants: dict[UUID, ProductVariant] = {}
+    if requested_variant_ids:
+        variant_result = await db.execute(
+            select(ProductVariant)
+            .where(
+                ProductVariant.id.in_(requested_variant_ids),
+                ProductVariant.store_id == store.id,
+                ProductVariant.is_active.is_(True),
+                ProductVariant.is_available.is_(True),
+            )
+            .order_by(ProductVariant.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        variants = {
+            variant.id: variant
+            for variant in variant_result.scalars().all()
+        }
+
+        pool_ids = sorted(
+            {
+                variant.inventory_pool_id
+                for variant in variants.values()
+                if variant.inventory_pool_id is not None
+            },
+            key=str,
+        )
+        if pool_ids:
+            await db.execute(
+                select(InventoryPool.id)
+                .where(
+                    InventoryPool.store_id == store.id,
+                    InventoryPool.id.in_(pool_ids),
+                )
+                .order_by(InventoryPool.id)
+                .with_for_update()
+            )
+
+    for item in payload.items:
+        if item.variant_id is None:
+            continue
+        variant = variants.get(item.variant_id)
+        if variant is None or variant.product_id != item.product_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Product variant not available.",
             )
 
     ordered_unique_product_ids = list(
@@ -337,8 +409,9 @@ async def create_public_order(
             detail=str(error),
         ) from error
 
-    prepared_items = []
+    prepared_items: list[dict[str, Any]] = []
     subtotal = Decimal("0.00")
+    order_currencies: set[str] = set()
     for item in payload.items:
         product = products.get(item.product_id)
         if not product:
@@ -346,13 +419,33 @@ async def create_public_order(
                 status_code=400,
                 detail=f"Product not available: {item.product_id}",
             )
+        variant = variants.get(item.variant_id) if item.variant_id else None
         try:
             configuration = resolve_order_item_configuration(
                 product,
                 item.selected_options,
+                base_price=(variant.price if variant is not None else None),
             )
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+
+        if variant is not None:
+            missing_required = [
+                key
+                for key in (variant.required_customer_field_keys or [])
+                if key not in configuration.selected_options
+            ]
+            if missing_required:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "Required customer information is missing: "
+                        + ", ".join(missing_required)
+                        + "."
+                    ),
+                )
+
+        order_currencies.add(variant.currency if variant is not None else "GHS")
 
         line_total = configuration.unit_price * item.quantity
         subtotal += line_total
@@ -364,8 +457,24 @@ async def create_public_order(
                 "line_total": line_total,
                 "selected_options": configuration.selected_options,
                 "configuration_snapshot": configuration.configuration_snapshot,
+                "variant": variant,
+                "required_customer_data": (
+                    {
+                        key: configuration.selected_options[key]
+                        for key in (variant.required_customer_field_keys or [])
+                    }
+                    if variant is not None
+                    else {}
+                ),
             }
         )
+
+    if len(order_currencies) != 1:
+        raise HTTPException(
+            status_code=422,
+            detail="All order items must use the same currency.",
+        )
+    order_currency = next(iter(order_currencies))
 
     wants_whatsapp = payload.handoff_channel == "whatsapp"
     whatsapp_ready = bool(wants_whatsapp and store.whatsapp_number)
@@ -383,6 +492,8 @@ async def create_public_order(
             {"channel": "whatsapp"} if wants_whatsapp else {}
         ),
         status="pending",
+        payment_status="pending",
+        fulfillment_status="not_started",
         customer_name=payload.customer_name,
         customer_phone=payload.customer_phone,
         customer_email=payload.customer_email,
@@ -391,26 +502,46 @@ async def create_public_order(
         subtotal=subtotal,
         delivery_fee=Decimal("0.00"),
         total=subtotal,
-        currency="GHS",
+        currency=order_currency,
     )
     db.add(order)
     await db.flush()
 
     for prepared in prepared_items:
         product = prepared["product"]
-        db.add(
-            OrderItem(
-                order_id=order.id,
-                product_id=product.id,
-                product_name=product.name,
-                product_type=product.product_type,
-                unit_price=prepared["unit_price"],
-                quantity=prepared["quantity"],
-                line_total=prepared["line_total"],
-                selected_options=prepared["selected_options"],
-                configuration_snapshot=prepared["configuration_snapshot"],
-            )
+        variant = prepared["variant"]
+        order_item = OrderItem(
+            store_id=store.id,
+            order_id=order.id,
+            product_id=product.id,
+            variant_id=(variant.id if variant is not None else None),
+            product_name=product.name,
+            product_type=product.product_type,
+            unit_price=prepared["unit_price"],
+            quantity=prepared["quantity"],
+            line_total=prepared["line_total"],
+            selected_options=prepared["selected_options"],
+            configuration_snapshot=prepared["configuration_snapshot"],
+            variant_snapshot=(
+                variant_snapshot(variant) if variant is not None else {}
+            ),
+            required_customer_data=prepared["required_customer_data"],
         )
+        db.add(order_item)
+        await db.flush()
+        if variant is not None:
+            try:
+                await reserve_and_create_fulfillment_job(
+                    db,
+                    order=order,
+                    order_item=order_item,
+                    variant=variant,
+                )
+            except FulfillmentError as error:
+                raise HTTPException(
+                    status_code=error.status_code,
+                    detail=error.message,
+                ) from error
 
     await db.commit()
     result = await db.execute(
@@ -683,11 +814,39 @@ async def update_order_status(
 
     order.status = new_status
 
-    if (
-        new_status == "paid"
-        and not order.payment_method
-    ):
-        order.payment_method = "manual"
+    if new_status == "paid":
+        order.payment_status = "paid"
+        order.fulfillment_status = (
+            "awaiting_fulfillment"
+        )
+
+        if order.paid_at is None:
+            order.paid_at = datetime.now(
+                timezone.utc
+            )
+
+        if not order.payment_method:
+            order.payment_method = "manual"
+
+        try:
+            await activate_paid_order_fulfillment(db, order)
+        except FulfillmentError as error:
+            raise HTTPException(
+                status_code=error.status_code,
+                detail=error.message,
+            ) from error
+    elif new_status == "processing":
+        order.fulfillment_status = "processing"
+    elif new_status == "completed":
+        order.fulfillment_status = "completed"
+    elif new_status == "cancelled":
+        order.fulfillment_status = "cancelled"
+        await cancel_order_fulfillment(
+            db,
+            order,
+            actor_type="seller",
+            actor_id=store.owner_id,
+        )
 
     await db.commit()
     await db.refresh(order)

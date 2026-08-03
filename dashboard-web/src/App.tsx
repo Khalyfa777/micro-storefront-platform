@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useState } from "react";
 import { LoginPage } from "./pages/LoginPage";
 import { OrdersPage } from "./pages/OrdersPage";
+import { FulfillmentPage } from "./pages/FulfillmentPage";
 import { ProductsPage } from "./pages/ProductsPage";
 import { StoreProfilePage } from "./pages/StoreProfilePage";
 import { SecurityPage } from "./pages/SecurityPage";
@@ -576,6 +577,9 @@ type ProductOrderField = {
   help_text: string;
   is_required: boolean;
   is_sensitive: boolean;
+  collection_phase: "checkout" | "fulfillment";
+  customer_visible: boolean;
+  seller_visible: boolean;
   include_in_whatsapp: boolean;
   is_active: boolean;
   sort_order: number;
@@ -882,7 +886,19 @@ function normalizeProductOrderFields(
           ? field.is_required
           : false,
       is_sensitive: isSensitive,
-      include_in_whatsapp: isSensitive
+      collection_phase:
+        field.collection_phase === "fulfillment"
+          ? "fulfillment"
+          : "checkout",
+      customer_visible:
+        typeof field.customer_visible === "boolean"
+          ? field.customer_visible
+          : true,
+      seller_visible:
+        typeof field.seller_visible === "boolean"
+          ? field.seller_visible
+          : true,
+      include_in_whatsapp: isSensitive || field.collection_phase === "fulfillment"
         ? false
         : typeof field.include_in_whatsapp === "boolean"
           ? field.include_in_whatsapp
@@ -914,8 +930,11 @@ function serializeProductOrderFields(
     help_text: field.help_text.trim() || null,
     is_required: field.is_required,
     is_sensitive: field.is_sensitive,
+    collection_phase: field.collection_phase,
+    customer_visible: field.customer_visible,
+    seller_visible: field.seller_visible,
     include_in_whatsapp:
-      field.is_sensitive
+      field.is_sensitive || field.collection_phase === "fulfillment"
         ? false
         : field.include_in_whatsapp,
     is_active: field.is_active,
@@ -1223,6 +1242,7 @@ function formatOrderStatusActionLabel(status: string): string {
 
 type DashboardTab =
   | "orders"
+  | "fulfillment"
   | "products"
   | "settings"
   | "security"
@@ -1233,6 +1253,7 @@ type DashboardTab =
 
 const dashboardTabs: DashboardTab[] = [
   "orders",
+  "fulfillment",
   "products",
   "settings",
   "security",
@@ -1251,6 +1272,7 @@ const platformAdminTabs: DashboardTab[] = [
 
 const merchantTabs: DashboardTab[] = [
   "orders",
+  "fulfillment",
   "products",
   "settings",
   "security",
@@ -2972,10 +2994,13 @@ try {
                       ? "Payments"
                       : activeTab === "security"
                         ? "Security"
-                        : selectedStore?.name || "Dashboard"}
+                        : activeTab === "fulfillment"
+                          ? "Fulfilment workspace"
+                          : selectedStore?.name || "Dashboard"}
             </h1>
             <p className="muted">
               {activeTab === "orders" && "Track customer orders and payment status."}
+              {activeTab === "fulfillment" && "Deliver paid digital orders securely and handle exceptions."}
               {activeTab === "products" && "Add, edit, and manage your products."}
               {activeTab === "settings" && "Update your public store profile."}
               {activeTab === "security" && "Change your password and protect active sessions."}
@@ -3087,6 +3112,13 @@ try {
             updateOrderStatus={
               updateOrderStatus
             }
+          />
+        )}
+
+        {activeTab === "fulfillment" && (
+          <FulfillmentPage
+            selectedStoreId={selectedStore?.id || null}
+            apiFetch={apiFetch}
           />
         )}
 

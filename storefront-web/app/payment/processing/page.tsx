@@ -63,6 +63,12 @@ export default function PaymentProcessingPage() {
 
         {error && <p>{error}</p>}
 
+        {status === "Payment successful." && orderNumber && (
+          <a className="btn" href={`/delivery?order=${encodeURIComponent(orderNumber)}`}>
+            View secure delivery
+          </a>
+        )}
+
         <a className="btn btn-light" href={storeSlug ? `/${storeSlug}` : "/track"}>
           Back to store
         </a>
