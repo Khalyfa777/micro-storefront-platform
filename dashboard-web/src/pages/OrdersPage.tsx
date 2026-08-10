@@ -224,7 +224,7 @@ function formatOrderCreatedAt(
   const part = (type: string) =>
     parts.find((entry) => entry.type === type)?.value || "";
 
-  return `${part("weekday")}, ${part("day")} ${part("month")} ${part("year")} â€¢ ${part("hour")}:${part("minute")} ${part("dayPeriod").toUpperCase()}`;
+  return `${part("weekday")}, ${part("day")} ${part("month")} ${part("year")} \u2022 ${part("hour")}:${part("minute")} ${part("dayPeriod").toUpperCase()}`;
 }
 export function OrdersPage({
   orders,
