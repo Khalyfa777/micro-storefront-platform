@@ -3306,6 +3306,28 @@ body {
   }
 }
 
+.cards .order-card .card-head .order-created-at {
+  margin: 0 0 0.24rem !important;
+  color: #64748b !important;
+  font-size: 0.72rem !important;
+  line-height: 1.25 !important;
+  font-weight: 700 !important;
+  letter-spacing: 0 !important;
+}
+
+.cards .order-card .order-created-at-short {
+  display: none;
+}
+
+@media (max-width: 480px) {
+  .cards .order-card .order-created-at-long {
+    display: none;
+  }
+
+  .cards .order-card .order-created-at-short {
+    display: inline;
+  }
+}
 /* === STOREPLUG ORDERS PREMIUM END === */
 
 /* === STOREPLUG PRODUCT POLISH START === */

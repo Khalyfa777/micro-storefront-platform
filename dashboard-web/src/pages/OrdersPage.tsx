@@ -32,6 +32,7 @@ type Order = {
   status: string;
   payment_method?: string | null;
   inventory_deducted?: boolean;
+  created_at: string;
   items: OrderItem[];
 };
 
@@ -184,6 +185,47 @@ function ConfigurationList({
   );
 }
 
+const ORDER_TIME_ZONE = "Africa/Accra";
+
+function parseOrderCreatedAt(value: string): Date | null {
+  const normalized = value.trim();
+
+  if (!normalized) {
+    return null;
+  }
+
+  const hasExplicitTimeZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized);
+  const date = new Date(hasExplicitTimeZone ? normalized : `${normalized}Z`);
+
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function formatOrderCreatedAt(
+  value: string,
+  compact = false,
+): string {
+  const date = parseOrderCreatedAt(value);
+
+  if (!date) {
+    return "Date unavailable";
+  }
+
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: ORDER_TIME_ZONE,
+    weekday: compact ? "short" : "long",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).formatToParts(date);
+
+  const part = (type: string) =>
+    parts.find((entry) => entry.type === type)?.value || "";
+
+  return `${part("weekday")}, ${part("day")} ${part("month")} ${part("year")} â€¢ ${part("hour")}:${part("minute")} ${part("dayPeriod").toUpperCase()}`;
+}
 export function OrdersPage({
   orders,
   getAllowedOrderStatusActions,
@@ -200,6 +242,20 @@ export function OrdersPage({
           <div className="card-head">
             <div>
               <h3>{order.order_number}</h3>
+              <p className="order-created-at">
+                <time
+                  className="order-created-at-long"
+                  dateTime={order.created_at}
+                >
+                  {formatOrderCreatedAt(order.created_at)}
+                </time>
+                <time
+                  className="order-created-at-short"
+                  dateTime={order.created_at}
+                >
+                  {formatOrderCreatedAt(order.created_at, true)}
+                </time>
+              </p>
               <p>
                 {order.customer_name} {" - "} {order.customer_phone}
               </p>
