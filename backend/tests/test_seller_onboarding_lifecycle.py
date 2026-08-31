@@ -138,6 +138,7 @@ def make_store(seller_id):
         name="Controlled Store",
         slug="controlled-store",
         publication_status="draft",
+        storefront_template="legacy",
         is_active=True,
         is_suspended=False,
         plan_name="starter",
@@ -410,6 +411,7 @@ async def test_acceptance_activates_account_but_keeps_store_draft(
     payload = SellerInvitationAcceptRequest(
         token=TEST_TOKEN,
         password="StrongPass123!",
+        storefront_template="showcase",
     )
 
     result = await invitation_api\
@@ -431,6 +433,7 @@ async def test_acceptance_activates_account_but_keeps_store_draft(
     assert seller.is_active is True
     assert seller.is_verified is True
     assert invitation.accepted_at is not None
+    assert store.storefront_template == "showcase"
 
     assert snapshot_store(store) == before_store
     assert session.commit_count == 1

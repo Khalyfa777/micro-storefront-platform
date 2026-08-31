@@ -1,0 +1,129 @@
+.storefront-template-mini {
+  display: block;
+  height: 78px;
+  overflow: hidden;
+  padding: 8px;
+  border: 1px solid #e4e7ec;
+  border-radius: 11px;
+  background: #f8fafc;
+}
+
+.storefront-template-mini-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.storefront-template-mini-top i {
+  width: 26px;
+  height: 6px;
+  border-radius: 999px;
+  background: #344054;
+}
+
+.storefront-template-mini-top b {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #d0d5dd;
+}
+
+.storefront-template-mini-hero {
+  display: block;
+  height: 14px;
+  margin-bottom: 7px;
+  border-radius: 5px;
+  background: #dbe4f0;
+}
+
+.storefront-template-mini-products {
+  display: grid;
+  gap: 4px;
+}
+
+.storefront-template-mini-products i {
+  min-height: 15px;
+  border-radius: 4px;
+  background:
+    linear-gradient(
+      90deg,
+      #cbd5e1 0 34%,
+      #eef2f6 34% 100%
+    );
+}
+
+.storefront-template-mini-showcase
+.storefront-template-mini-hero {
+  height: 27px;
+}
+
+.storefront-template-mini-showcase
+.storefront-template-mini-products {
+  grid-template-columns: 1fr 1fr;
+}
+
+.storefront-template-mini-showcase
+.storefront-template-mini-products i {
+  min-height: 16px;
+}
+
+.storefront-template-mini-grid
+.storefront-template-mini-products,
+.storefront-template-mini-editorial
+.storefront-template-mini-products {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.storefront-template-mini-grid
+.storefront-template-mini-products i,
+.storefront-template-mini-editorial
+.storefront-template-mini-products i {
+  min-height: 25px;
+  background:
+    linear-gradient(
+      180deg,
+      #cbd5e1 0 60%,
+      #eef2f6 60% 100%
+    );
+}
+
+.storefront-template-mini-catalogue
+.storefront-template-mini-products {
+  gap: 3px;
+}
+
+.storefront-template-mini-catalogue
+.storefront-template-mini-products i {
+  min-height: 9px;
+}
+
+.storefront-template-mini-editorial {
+  background: #111827;
+}
+
+.storefront-template-mini-editorial
+.storefront-template-mini-top i {
+  background: #ffffff;
+}
+
+.storefront-template-mini-editorial
+.storefront-template-mini-top b {
+  background: #475467;
+}
+
+.storefront-template-mini-editorial
+.storefront-template-mini-hero {
+  background: #475467;
+}
+
+.storefront-template-mini-editorial
+.storefront-template-mini-products i {
+  background:
+    linear-gradient(
+      180deg,
+      #667085 0 60%,
+      #344054 60% 100%
+    );
+}

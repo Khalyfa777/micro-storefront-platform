@@ -86,6 +86,7 @@ async def create_store(
         social_links=payload.social_links,
         category=payload.category,
         theme=payload.theme,
+        storefront_template=payload.storefront_template,
         subscription_status="trial",
         trial_ends_at=datetime.now(timezone.utc) + timedelta(days=settings.TRIAL_DAYS),
     )

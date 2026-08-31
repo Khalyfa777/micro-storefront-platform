@@ -9,6 +9,12 @@ import StorefrontProductCard, {
   normalizeStorefrontProduct,
   type StorefrontProductCardData,
 } from "../components/StorefrontProductCard";
+import StorefrontTemplateRenderer, {
+  type StorefrontProduct,
+} from "../components/StorefrontTemplateRenderer";
+import {
+  normalizeStorefrontTemplate,
+} from "../lib/storefront-template";
 import {
   resolveStorefrontApiBaseUrl,
   resolveStorefrontMediaUrl,
@@ -29,6 +35,7 @@ type Store = {
   banner_url?: string | null;
   whatsapp_number?: string | null;
   category?: string | null;
+  storefront_template?: string | null;
   can_receive_online_payments: boolean;
 };
 
@@ -94,6 +101,9 @@ function normalizeStore(
       value.whatsapp_number,
     ),
     category: readOptionalString(value.category),
+    storefront_template: readOptionalString(
+      value.storefront_template,
+    ),
     can_receive_online_payments:
       value.can_receive_online_payments === true,
   };
@@ -199,6 +209,69 @@ function getDisplayProducts(
   return [...featured, ...standard];
 }
 
+function toTemplateProduct(
+  product: StorefrontProductCardData,
+): StorefrontProduct {
+  const source =
+    product as unknown as Record<string, unknown>;
+
+  const imageUrl =
+    typeof source.image_url === "string"
+      ? source.image_url
+      : typeof source.imageUrl === "string"
+        ? source.imageUrl
+        : null;
+
+  const stockQuantity =
+    typeof source.stock_quantity === "number"
+      ? source.stock_quantity
+      : typeof source.stockQuantity === "number"
+        ? source.stockQuantity
+        : null;
+
+  const isFeatured =
+    typeof source.is_featured === "boolean"
+      ? source.is_featured
+      : typeof source.isFeatured === "boolean"
+        ? source.isFeatured
+        : false;
+
+  const isActive =
+    typeof source.is_active === "boolean"
+      ? source.is_active
+      : typeof source.isActive === "boolean"
+        ? source.isActive
+        : true;
+
+  return {
+    id:
+      typeof source.id === "string"
+        ? source.id
+        : String(source.id ?? ""),
+    name:
+      typeof source.name === "string"
+        ? source.name
+        : "",
+    slug:
+      typeof source.slug === "string"
+        ? source.slug
+        : "",
+    description:
+      typeof source.description === "string"
+        ? source.description
+        : null,
+    image_url: imageUrl,
+    price:
+      typeof source.price === "string"
+      || typeof source.price === "number"
+        ? String(source.price)
+        : "0",
+    stock_quantity: stockQuantity,
+    is_active: isActive,
+    is_featured: isFeatured,
+  };
+}
+
 function StoreUnavailableState({
   unavailable,
 }: {
@@ -265,6 +338,26 @@ async function StorePageContent({
   const logoUrl = resolveStorefrontMediaUrl(
     store.logo_url,
   );
+
+  const storefrontTemplate =
+    normalizeStorefrontTemplate(
+      store.storefront_template,
+    );
+
+  if (storefrontTemplate !== "legacy") {
+    return (
+      <StorefrontTemplateRenderer
+        store={{
+          ...store,
+          storefront_template: storefrontTemplate,
+        }}
+        products={products.map(toTemplateProduct)}
+        whatsappNumber={whatsappNumber}
+        bannerUrl={bannerUrl}
+        logoUrl={logoUrl}
+      />
+    );
+  }
 
   return (
     <main className="store-page">

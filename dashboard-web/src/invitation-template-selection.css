@@ -1,0 +1,160 @@
+.invitation-template-fieldset {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  margin: 0.15rem 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.invitation-template-heading {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.invitation-template-heading legend {
+  padding: 0;
+  color: #0f172a;
+  font-size: 0.86rem;
+  font-weight: 900;
+}
+
+.invitation-template-heading p {
+  margin: 0;
+  color: #64748b;
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.invitation-template-grid {
+  display: grid;
+  grid-template-columns:
+    repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+.invitation-template-option {
+  position: relative;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.invitation-template-option input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.invitation-template-card {
+  height: 100%;
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 0.7rem;
+  align-items: center;
+  padding: 0.65rem;
+  border: 1px solid #dce3ec;
+  border-radius: 15px;
+  background: #ffffff;
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease,
+    transform 150ms ease;
+}
+
+.invitation-template-option:hover
+.invitation-template-card {
+  transform: translateY(-1px);
+  border-color: #b8c4d3;
+}
+
+.invitation-template-option input:focus-visible
++ .invitation-template-card {
+  outline: 3px solid rgba(37, 99, 235, 0.18);
+  outline-offset: 2px;
+}
+
+.invitation-template-option input:checked
++ .invitation-template-card {
+  border-color: #7198ff;
+  background: #f8fbff;
+  box-shadow:
+    0 0 0 3px rgba(37, 99, 235, 0.08);
+}
+
+.invitation-template-card-copy {
+  min-width: 0;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.invitation-template-card-copy > span {
+  color: #64748b;
+  font-size: 0.59rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.invitation-template-card-copy strong {
+  color: #0f172a;
+  font-size: 0.86rem;
+}
+
+.invitation-template-card-copy small {
+  display: -webkit-box;
+  overflow: hidden;
+  color: #667085;
+  font-size: 0.67rem;
+  line-height: 1.4;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.invitation-template-selected {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  margin-top: 0.15rem;
+  padding: 0.2rem 0.45rem;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 0.6rem;
+  font-weight: 900;
+}
+
+@media (max-width: 820px) {
+  .invitation-template-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .invitation-template-card {
+    grid-template-columns: 104px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 480px) {
+  .invitation-template-card {
+    grid-template-columns: 82px minmax(0, 1fr);
+    gap: 0.6rem;
+    padding: 0.55rem;
+  }
+
+  .invitation-template-heading {
+    text-align: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .invitation-template-card {
+    transition: none;
+  }
+
+  .invitation-template-option:hover
+  .invitation-template-card {
+    transform: none;
+  }
+}

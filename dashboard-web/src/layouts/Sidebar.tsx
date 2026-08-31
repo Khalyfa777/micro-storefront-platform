@@ -6,6 +6,7 @@ type DashboardTab =
   | "orders"
   | "fulfillment"
   | "products"
+  | "design"
   | "settings"
   | "security"
   | "adminSummary"
@@ -156,6 +157,18 @@ export function Sidebar({
               onClick={() => onOpenTab("products")}
             >
               Products
+            </button>
+
+            <button
+              type="button"
+              className={
+                activeTab === "design"
+                  ? "nav-btn active"
+                  : "nav-btn"
+              }
+              onClick={() => onOpenTab("design")}
+            >
+              Store design
             </button>
 
             <button

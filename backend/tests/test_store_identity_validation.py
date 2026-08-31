@@ -157,3 +157,30 @@ def test_publication_blocks_invalid_legacy_name():
         "Store name is invalid."
         in blockers
     )
+
+def test_store_category_accepts_255_characters():
+    category = "x" * 255
+
+    create_payload = StoreCreate(
+        name="Valid Store",
+        slug="valid-store",
+        category=category,
+    )
+    update_payload = StoreUpdate(category=category)
+
+    assert create_payload.category == category
+    assert update_payload.category == category
+
+
+def test_store_category_rejects_more_than_255_characters():
+    category = "x" * 256
+
+    with pytest.raises(ValidationError):
+        StoreCreate(
+            name="Valid Store",
+            slug="valid-store",
+            category=category,
+        )
+
+    with pytest.raises(ValidationError):
+        StoreUpdate(category=category)

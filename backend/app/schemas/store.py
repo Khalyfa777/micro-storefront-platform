@@ -10,6 +10,9 @@ from pydantic import (
     field_validator,
 )
 
+from app.storefront_templates import (
+    StorefrontTemplateKey,
+)
 from app.utils.phone import (
     normalize_ghana_whatsapp_number,
 )
@@ -27,8 +30,9 @@ class StoreCreate(BaseModel):
     banner_url: str | None = Field(default=None, max_length=500)
     whatsapp_number: str | None = None
     social_links: dict[str, str] | None = None
-    category: str | None = Field(default=None, max_length=50)
+    category: str | None = Field(default=None, max_length=255)
     theme: str = Field(default="default", max_length=50)
+    storefront_template: StorefrontTemplateKey = "legacy"
 
     @field_validator("slug")
     @classmethod
@@ -91,8 +95,21 @@ class StoreUpdate(BaseModel):
     banner_url: str | None = Field(default=None, max_length=500)
     whatsapp_number: str | None = None
     social_links: dict[str, str] | None = None
-    category: str | None = Field(default=None, max_length=50)
+    category: str | None = Field(default=None, max_length=255)
     theme: str | None = Field(default=None, max_length=50)
+    storefront_template: StorefrontTemplateKey | None = None
+
+    @field_validator("storefront_template")
+    @classmethod
+    def validate_storefront_template_not_null(
+        cls,
+        value: StorefrontTemplateKey | None,
+    ) -> StorefrontTemplateKey:
+        if value is None:
+            raise ValueError(
+                "Storefront template cannot be null."
+            )
+        return value
 
     @field_validator("slug")
     @classmethod
@@ -170,6 +187,7 @@ class StoreResponse(BaseModel):
     social_links: dict | None = None
     category: str | None = None
     theme: Any = None
+    storefront_template: StorefrontTemplateKey = "legacy"
     is_active: bool
     is_suspended: bool
     publication_status: str = "draft"
@@ -196,6 +214,7 @@ class StorePublicResponse(BaseModel):
     logo_url: str | None = None
     banner_url: str | None = None
     category: str | None = None
+    storefront_template: StorefrontTemplateKey = "legacy"
     can_receive_online_payments: bool = False
 
     model_config = ConfigDict(

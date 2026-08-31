@@ -1,13 +1,24 @@
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from sqlalchemy import String, Boolean, Text, DateTime, ForeignKey, func, Numeric, Index
+from sqlalchemy import String, Boolean, Text, DateTime, ForeignKey, func, Numeric, Index, CheckConstraint
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
 class Store(Base):
     __tablename__ = "stores"
+
+    __table_args__ = (
+        CheckConstraint(
+            (
+                "storefront_template IN "
+                "('legacy', 'compact', 'showcase', "
+                "'grid', 'catalogue', 'editorial')"
+            ),
+            name="ck_stores_storefront_template",
+        ),
+    )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     owner_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, index=True)
     slug: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
@@ -17,8 +28,14 @@ class Store(Base):
     banner_url: Mapped[str | None] = mapped_column(String(500))
     whatsapp_number: Mapped[str | None] = mapped_column(String(20))
     social_links: Mapped[dict] = mapped_column(JSONB, default=dict)
-    category: Mapped[str | None] = mapped_column(String(50))
+    category: Mapped[str | None] = mapped_column(String(255))
     theme: Mapped[str] = mapped_column(String(50), default="default")
+    storefront_template: Mapped[str] = mapped_column(
+        String(32),
+        default="legacy",
+        server_default="legacy",
+        nullable=False,
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_suspended: Mapped[bool] = mapped_column(Boolean, default=False)
     publication_status: Mapped[str] = mapped_column(

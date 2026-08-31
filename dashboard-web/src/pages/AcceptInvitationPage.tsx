@@ -11,6 +11,17 @@ import type {
   SellerInvitationAcceptResponse,
   SellerInvitationValidationResponse,
 } from "../types/seller-invitation";
+import type {
+  SellerSelectableStorefrontTemplate,
+} from "../types/storefront-template";
+import {
+  getStorefrontTemplateDefinition,
+  storefrontTemplateDefinitions,
+} from "../types/storefront-template";
+import {
+  StorefrontTemplateMiniPreview,
+} from "../components/StorefrontTemplateMiniPreview";
+import "../invitation-template-selection.css";
 
 
 type InvitationViewState =
@@ -364,6 +375,13 @@ export function AcceptInvitationPage({
   ] = useState("");
 
   const [
+    storefrontTemplate,
+    setStorefrontTemplate,
+  ] = useState<
+    SellerSelectableStorefrontTemplate | null
+  >(null);
+
+  const [
     acceptedResult,
     setAcceptedResult,
   ] = useState<
@@ -468,6 +486,13 @@ export function AcceptInvitationPage({
 
     setFormError("");
 
+    if (!storefrontTemplate) {
+      setFormError(
+        "Choose a storefront design before activating your account.",
+      );
+      return;
+    }
+
     if (
       password.length < 8 ||
       password.length > 128
@@ -494,6 +519,8 @@ export function AcceptInvitationPage({
       {
         token: invitationToken,
         password,
+        storefront_template:
+          storefrontTemplate,
       },
     );
 
@@ -700,6 +727,22 @@ export function AcceptInvitationPage({
                 Not published yet
               </small>
             </div>
+
+            {storefrontTemplate && (
+              <div>
+                <span>Store design</span>
+                <strong>
+                  {
+                    getStorefrontTemplateDefinition(
+                      storefrontTemplate,
+                    ).name
+                  }
+                </strong>
+                <small>
+                  You can switch it later
+                </small>
+              </div>
+            )}
           </div>
 
           <button
@@ -807,6 +850,77 @@ export function AcceptInvitationPage({
               </strong>
             </div>
           </div>
+
+          <fieldset className="invitation-template-fieldset">
+            <div className="invitation-template-heading">
+              <legend>
+                Choose your storefront design
+              </legend>
+              <p>
+                This controls how customers browse
+                your products. You can switch it
+                later from Store Design.
+              </p>
+            </div>
+
+            <div
+              className="invitation-template-grid"
+              role="radiogroup"
+              aria-label="Storefront design"
+            >
+              {storefrontTemplateDefinitions.map(
+                (template) => {
+                  const selected =
+                    storefrontTemplate
+                    === template.key;
+
+                  return (
+                    <label
+                      className="invitation-template-option"
+                      key={template.key}
+                    >
+                      <input
+                        type="radio"
+                        name="storefront-template"
+                        value={template.key}
+                        checked={selected}
+                        onChange={() =>
+                          setStorefrontTemplate(
+                            template.key,
+                          )
+                        }
+                        required
+                      />
+
+                      <span className="invitation-template-card">
+                        <StorefrontTemplateMiniPreview
+                          template={template.key}
+                        />
+
+                        <span className="invitation-template-card-copy">
+                          <span>
+                            {template.eyebrow}
+                          </span>
+                          <strong>
+                            {template.name}
+                          </strong>
+                          <small>
+                            {template.description}
+                          </small>
+
+                          {selected && (
+                            <span className="invitation-template-selected">
+                              Selected
+                            </span>
+                          )}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                },
+              )}
+            </div>
+          </fieldset>
 
           <label className="invitation-password-field">
             <span>Create password</span>

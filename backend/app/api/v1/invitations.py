@@ -258,8 +258,9 @@ async def accept_seller_invitation(
 
         # Store publication is intentionally unchanged.
         # It remains Draft after account activation.
-        await db.commit()
+        store.storefront_template = payload.storefront_template
 
+        await db.commit()
         return SellerInvitationAcceptResponse(
             seller_id=seller.id,
             store_id=store.id,

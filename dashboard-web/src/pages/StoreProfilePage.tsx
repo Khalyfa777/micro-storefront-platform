@@ -521,7 +521,11 @@ export function StoreProfilePage({
             value={storeForm.category}
             onChange={(e) => setStoreForm((prev: StoreForm) => ({ ...prev, category: e.target.value }))}
             placeholder="Fashion"
+            maxLength={255}
           />
+          <small className="field-help-text">
+            Up to 255 characters.
+          </small>
         </label>
 
         <button type="submit">Save store settings</button>
