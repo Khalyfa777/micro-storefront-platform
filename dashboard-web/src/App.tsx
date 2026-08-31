@@ -3,6 +3,7 @@ import { LoginPage } from "./pages/LoginPage";
 import { OrdersPage } from "./pages/OrdersPage";
 import { ProductsPage } from "./pages/ProductsPage";
 import { StoreProfilePage } from "./pages/StoreProfilePage";
+import { StoreDesignPage } from "./pages/StoreDesignPage";
 import { SecurityPage } from "./pages/SecurityPage";
 import { AdminSummaryPage } from "./pages/AdminSummaryPage";
 import { AdminPlansPage } from "./pages/AdminPlansPage";
@@ -16,6 +17,10 @@ import type {
   AdminSellerOnboardingSettings,
   SellerOnboardingSettingsDraft,
 } from "./types/seller-onboarding-settings";
+import type {
+  SellerSelectableStorefrontTemplate,
+  StorefrontTemplateKey,
+} from "./types/storefront-template";
 import { Sidebar } from "./layouts/Sidebar";
 import { DashboardShell } from "./layouts/DashboardShell";
 import {
@@ -472,6 +477,7 @@ type Store = {
   banner_url?: string | null;
   whatsapp_number?: string | null;
   category?: string | null;
+  storefront_template?: StorefrontTemplateKey | null;
   is_active?: boolean;
   is_suspended?: boolean;
   publication_status:
@@ -1224,6 +1230,7 @@ function formatOrderStatusActionLabel(status: string): string {
 type DashboardTab =
   | "orders"
   | "products"
+  | "design"
   | "settings"
   | "security"
   | "adminSummary"
@@ -1234,6 +1241,7 @@ type DashboardTab =
 const dashboardTabs: DashboardTab[] = [
   "orders",
   "products",
+  "design",
   "settings",
   "security",
   "adminSummary",
@@ -1252,6 +1260,7 @@ const platformAdminTabs: DashboardTab[] = [
 const merchantTabs: DashboardTab[] = [
   "orders",
   "products",
+  "design",
   "settings",
   "security",
 ];
@@ -2576,6 +2585,41 @@ try {
       setLoadingAdminSubscriptionPayments(false);
     }
   }
+  async function saveStorefrontTemplate(
+    template: SellerSelectableStorefrontTemplate,
+  ) {
+    if (!selectedStore) {
+      throw new Error("Select a store before changing its design.");
+    }
+
+    setError("");
+    setMessage("");
+
+    try {
+      const updatedStore = await apiFetch(
+        `/stores/${selectedStore.id}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ storefront_template: template }),
+        },
+      );
+
+      setSelectedStore(updatedStore);
+      setStores((currentStores) =>
+        currentStores.map((store) =>
+          store.id === updatedStore.id ? updatedStore : store,
+        ),
+      );
+      setMessage("Store design updated successfully.");
+    } catch (saveError) {
+      const detail = saveError instanceof Error
+        ? saveError.message
+        : "Could not update store design.";
+      setError(detail);
+      throw new Error(detail);
+    }
+  }
+
   async function saveStoreSettings(e: React.FormEvent) {
     e.preventDefault();
 
@@ -2977,6 +3021,7 @@ try {
             <p className="muted">
               {activeTab === "orders" && "Track customer orders and payment status."}
               {activeTab === "products" && "Add, edit, and manage your products."}
+              {activeTab === "design" && "Choose how customers browse and experience your storefront."}
               {activeTab === "settings" && "Update your public store profile."}
               {activeTab === "security" && "Change your password and protect active sessions."}
               {activeTab === "adminSummary" && "Revenue, subscriptions, and platform health."}
@@ -3112,6 +3157,13 @@ try {
             startEditingProduct={startEditingProduct}
             toggleProductActive={toggleProductActive}
             deleteProduct={deleteProduct}
+          />
+        )}
+
+        {activeTab === "design" && (
+          <StoreDesignPage
+            selectedStore={selectedStore}
+            saveStorefrontTemplate={saveStorefrontTemplate}
           />
         )}
 

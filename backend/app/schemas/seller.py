@@ -10,6 +10,9 @@ from pydantic import (
     field_validator,
 )
 
+from app.storefront_templates import (
+    SellerSelectableStorefrontTemplateKey,
+)
 from app.utils.phone import normalize_ghana_phone_number
 from app.utils.slug import normalize_slug
 
@@ -144,6 +147,9 @@ class SellerInvitationAcceptRequest(
     password: str = Field(
         min_length=8,
         max_length=128,
+    )
+    storefront_template: (
+        SellerSelectableStorefrontTemplateKey
     )
 
 
