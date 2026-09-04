@@ -290,6 +290,20 @@ export function AdminSellerDetailPage({
     setActionMessage,
   ] = useState("");
 
+  // STOREPLUG_TRANSIENT_FEEDBACK_V4_SELLER_DETAIL
+  useEffect(() => {
+    if (!actionMessage) return;
+
+    const timeoutId = window.setTimeout(
+      () => setActionMessage(""),
+      4000,
+    );
+
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
+  }, [actionMessage]);
+
   const [
     confirmation,
     setConfirmation,

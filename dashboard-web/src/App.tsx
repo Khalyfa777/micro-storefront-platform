@@ -1496,6 +1496,25 @@ const [email, setEmail] = useState("");
 const [uploadingProductImage, setUploadingProductImage] = useState(false);
 const [error, setError] = useState("");
 
+  // STOREPLUG_TRANSIENT_FEEDBACK_V4_APP
+  useEffect(() => {
+    if (!message) return;
+
+    const timeoutId = window.setTimeout(
+      () => setMessage(""),
+      4000,
+    );
+
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
+  }, [message]);
+
+  useEffect(() => {
+    setMessage("");
+    setError("");
+  }, [activeTab]);
+
   async function apiFetch(path: string, options: RequestInit = {}) {
     let res: Response;
 
